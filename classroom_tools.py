@@ -3766,7 +3766,7 @@ class TvSeatForm(WF.Form):
         self.Controls.Add(btn_close)
 
     def place_on_tv(self):
-        scr = pick_tv_screen()
+        scr, _, _ = pick_tv_screen()
         wa = scr.WorkingArea
         self.Location = SD.Point(wa.Left, wa.Top)
         self.Size = SD.Size(wa.Width, wa.Height)
@@ -3812,7 +3812,7 @@ class TvScoreboardForm(WF.Form):
         self.Controls.Add(btn_close)
 
     def place_on_tv(self):
-        scr = pick_tv_screen()
+        scr, _, _ = pick_tv_screen()
         wa = scr.WorkingArea
         self.Location = SD.Point(wa.Left, wa.Top)
         self.Size = SD.Size(wa.Width, wa.Height)
@@ -3962,7 +3962,7 @@ class SeatScoreboardForm(WF.Form):
         btn_copy_img.Click += self._on_copy_seat_image
         sbar.Controls.Add(btn_copy_img)
 
-        btn_tv_seat = make_flat_button("TV 크게", "#0F172A", "#FFFFFF", (70, 28), 8.5, True)
+        btn_tv_seat = make_flat_button("크게 띄우기", "#0F172A", "#FFFFFF", (78, 28), 8.5, True)
         btn_tv_seat.Location = SD.Point(424, 7)
         btn_tv_seat.Click += lambda s, e: self.manager.toggle_tv_seat()
         sbar.Controls.Add(btn_tv_seat)
@@ -4013,7 +4013,7 @@ class SeatScoreboardForm(WF.Form):
         btn_reset_sc.Click += self._on_reset_scores
         gbar.Controls.Add(btn_reset_sc)
 
-        btn_tv_sc = make_flat_button("TV 크게", "#0F172A", "#FFFFFF", (72, 28), 8.5, True)
+        btn_tv_sc = make_flat_button("크게 띄우기", "#0F172A", "#FFFFFF", (78, 28), 8.5, True)
         btn_tv_sc.Location = SD.Point(338, 7)
         btn_tv_sc.Click += lambda s, e: self.manager.toggle_tv_scoreboard()
         gbar.Controls.Add(btn_tv_sc)
@@ -4337,7 +4337,7 @@ class TvNoticeForm(WF.Form):
         self.DoubleClick += lambda s, e: self.Hide()
 
     def show_notice(self, title, body):
-        scr = pick_tv_screen()
+        scr, _, _ = pick_tv_screen()
         wa = scr.WorkingArea
         self.Location = SD.Point(wa.Left, wa.Top)
         self.Size = SD.Size(wa.Width, wa.Height)
@@ -4455,7 +4455,7 @@ class NoticeGeneratorForm(WF.Form):
         btn_qr.Click += self._on_qr
         bot.Controls.Add(btn_qr)
 
-        btn_tv = make_flat_button("TV 크게 보기", "#14532D", "#FFFFFF", (106, 32), 9.0, True)
+        btn_tv = make_flat_button("크게 띄우기", "#14532D", "#FFFFFF", (102, 32), 9.0, True)
         btn_tv.Location = SD.Point(234, 8)
         btn_tv.Click += lambda s, e: self.manager.show_tv_notice(
             f"{self.dtp.Value.Month}월 {self.dtp.Value.Day}일 알림장", self.tb.Text
