@@ -3660,7 +3660,13 @@ class ClassBellToastForm(WF.Form):
         self._tick_count = 0
         try:
             wa = WF.Screen.PrimaryScreen.WorkingArea
-            self.Location = SD.Point(wa.Right - self.Width - 26, wa.Bottom - self.Height - 26)
+            tw = max(640, int(wa.Width * 0.52))
+            th = max(320, int(wa.Height * 0.42))
+            self.Size = SD.Size(tw, th)
+            self.Location = SD.Point(
+                wa.Left + (wa.Width - tw) // 2,
+                wa.Top + (wa.Height - th) // 2,
+            )
         except Exception:
             pass
         if not self.Visible:
@@ -3683,9 +3689,9 @@ class ClassBellToastForm(WF.Form):
 
     def _on_tick(self, s, e):
         if self._phase == "in":
-            op = min(0.96, self.Opacity + 0.12)
+            op = min(0.95, self.Opacity + 0.12)
             self.Opacity = op
-            if op >= 0.96:
+            if op >= 0.95:
                 self._phase = "hold"
                 self._tick_count = 0
         elif self._phase == "hold":
@@ -3704,28 +3710,47 @@ class ClassBellToastForm(WF.Form):
         g = e.Graphics
         g.SmoothingMode = SD2D.SmoothingMode.AntiAlias
         g.TextRenderingHint = SD.Text.TextRenderingHint.ClearTypeGridFit
+
+        w, h = self.Width, self.Height
+        # 상단 컬러 헤더 바
+        bar_h = max(16, int(h * 0.055))
         acc_br = SD.SolidBrush(c_hex(self._accent))
-        g.FillRectangle(acc_br, 0, 0, 10, self.Height)
+        g.FillRectangle(acc_br, 0, 0, w, bar_h)
         acc_br.Dispose()
-        # 부드러운 포인트 배지 배경
+
+        # 은은한 상단 배경 틴트
         tint_br = SD.SolidBrush(c_hex(self._accent, 22))
-        g.FillRectangle(tint_br, 10, 0, self.Width - 10, 56)
+        g.FillRectangle(tint_br, 0, bar_h, w, int(h * 0.44))
         tint_br.Dispose()
-        bd = SD.Pen(c_hex("#CBD5E1"), 1.5)
-        g.DrawRectangle(bd, 0, 0, self.Width - 1, self.Height - 1)
+
+        bd = SD.Pen(c_hex(self._accent), 3)
+        g.DrawRectangle(bd, 1, 1, w - 3, h - 3)
         bd.Dispose()
 
-        tf = SD.Font("Malgun Gothic", 15.0, SD.FontStyle.Bold)
-        bf = SD.Font("Malgun Gothic", 12.0)
-        hf = SD.Font("Malgun Gothic", 8.5)
+        sf = SD.StringFormat()
+        sf.Alignment = SD.StringAlignment.Center
+        sf.LineAlignment = SD.StringAlignment.Center
+
+        t_size = max(24.0, min(46.0, h * 0.11))
+        b_size = max(18.0, min(32.0, h * 0.075))
+        tf = SD.Font("Malgun Gothic", t_size, SD.FontStyle.Bold)
+        bf = SD.Font("Malgun Gothic", b_size)
+        hf = SD.Font("Malgun Gothic", 10.5)
         tbr = SD.SolidBrush(c_hex("#0F172A"))
         bbr = SD.SolidBrush(c_hex("#334155"))
-        hbr = SD.SolidBrush(c_hex("#94A3B8"))
-        g.DrawString(self._title, tf, tbr, 26.0, 18.0)
-        g.DrawString(self._body, bf, bbr, 26.0, 68.0)
-        g.DrawString("클릭하여 닫기", hf, hbr, float(self.Width - 96), 14.0)
+        hbr = SD.SolidBrush(c_hex("#64748B"))
+
+        g.DrawString(
+            self._title, tf, tbr,
+            SD.RectangleF(28.0, float(bar_h + 12), float(w - 56), float(h * 0.42)), sf,
+        )
+        g.DrawString(
+            self._body, bf, bbr,
+            SD.RectangleF(28.0, float(bar_h + h * 0.42), float(w - 56), float(h * 0.36)), sf,
+        )
+        g.DrawString("화면 아무 곳이나 클릭하면 닫힙니다", hf, hbr, SD.RectangleF(0.0, float(h - 38), float(w), 28.0), sf)
         tbr.Dispose(); bbr.Dispose(); hbr.Dispose()
-        tf.Dispose(); bf.Dispose(); hf.Dispose()
+        tf.Dispose(); bf.Dispose(); hf.Dispose(); sf.Dispose()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
