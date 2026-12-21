@@ -68,6 +68,11 @@ try:
 except Exception:
     auto_updater = None
 
+try:
+    import doc_toolkit
+except Exception:
+    doc_toolkit = None
+
 
 def get_resource_path(*parts):
     """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 리소스 경로를 정확히 찾습니다."""
@@ -106,7 +111,7 @@ CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snipp
 TOOL_ORDER = ["panseo", "capture", "qr"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "panseo", "capture", "qr",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "converter", "panseo", "capture", "qr",
 ]
 CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "panseo", "capture", "qr"]
 WIDGET_ORDER = WEB_WIDGET_ORDER  # 호환 유지
@@ -243,6 +248,16 @@ WIDGETS = {
         "hover_rgb": (180, 83, 9),
         "tint_rgb": (254, 243, 199),
         "icon": "snippets.png",
+    },
+    "converter": {
+        "title": "문서 · 캡처(OCR) · PDF · 이미지 변환기",
+        "header_short": "문서·OCR 변환",
+        "short": "변환기",
+        "is_doc_toolkit": True,
+        "rgb": (2, 132, 199),
+        "hover_rgb": (3, 105, 161),
+        "tint_rgb": (224, 242, 254),
+        "icon": "converter.png",
     },
     "panseo": {
         "title": "교실 칠판 판서",
@@ -600,11 +615,17 @@ def load_config():
                 cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
                 ei.insert(cap_at, "capture")
             cfg["enabled_items"] = ei
+        if prev_ver < 11 and isinstance(cfg.get("enabled_items"), list):
+            ei = [k for k in cfg["enabled_items"] if k != "bakkum"]
+            if "converter" not in ei:
+                conv_at = (ei.index("snippets") + 1) if "snippets" in ei else len(ei)
+                ei.insert(conv_at, "converter")
+            cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "panseo", "capture", "qr"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "converter", "panseo", "capture", "qr"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -618,7 +639,7 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 10
+    cfg["unified_version"] = 11
     return cfg
 
 
@@ -1397,6 +1418,8 @@ class UnifiedDock:
                 self.app.classroom_tools.toggle_notice()
             elif ck == "snippets" and self.app.classroom_tools:
                 self.app.classroom_tools.toggle_snippets()
+            elif ck == "converter" and self.app.doc_toolkit:
+                self.app.doc_toolkit.toggle()
             elif ck == "capture" and self.app.classroom_tools:
                 self.app.classroom_tools.start_capture_to_panseo()
             elif ck in TOOL_ORDER:
@@ -1446,6 +1469,8 @@ class UnifiedDock:
         if self.app.classroom_tools:
             for ck in CLASSROOM_TOOL_ORDER:
                 open_states[ck] = self.app.classroom_tools.is_active(ck)
+        if self.app.doc_toolkit:
+            open_states["converter"] = self.app.doc_toolkit.is_active()
         for tk_key, tool in self.app.tools.items():
             open_states[tk_key] = tool.is_active()
         meal_school = (self.app.cfg.get("widgets", {}).get("meal", {}).get("school_name") or "").strip()
@@ -4334,6 +4359,7 @@ class App:
         self.quick_note = EmbeddedQuickNote(self)
         self.sticky_memo = sticky_memo.StickyMemoManager(self, DATA_DIR) if sticky_memo else None
         self.classroom_tools = classroom_tools.ClassroomToolsManager(self, DATA_DIR) if classroom_tools else None
+        self.doc_toolkit = doc_toolkit.DocToolkitManager(self) if doc_toolkit else None
         self.updater = auto_updater.SharedDriveAutoUpdater(self) if auto_updater else None
         self.class_mode = False
         self.tools = {k: ExternalToolRunner(self, k) for k in TOOL_ORDER}
@@ -4446,6 +4472,9 @@ class App:
             else:
                 self.sticky_memo.hide_all()
 
+        if self.doc_toolkit and "converter" not in active:
+            self.doc_toolkit.hide()
+
         self.dock.resize_and_redraw()
         self.refresh_tray(rebuild=True)
 
@@ -4473,6 +4502,8 @@ class App:
                 self.quick_note.set_collapsed(True)
             if self.classroom_tools:
                 self.classroom_tools.hide_non_class_tools()
+            if self.doc_toolkit:
+                self.doc_toolkit.hide()
             if self.sticky_memo:
                 self.sticky_memo.suspend_for_class_mode()
         else:
@@ -4492,6 +4523,8 @@ class App:
             self.sticky_memo.hide_home()
         if self.classroom_tools:
             self.classroom_tools.hide_all()
+        if self.doc_toolkit:
+            self.doc_toolkit.hide()
 
     def _background(self):
         while True:
@@ -4645,6 +4678,12 @@ class App:
                         lambda: self.classroom_tools.toggle_snippets(),
                         checked=lambda item: self.classroom_tools.is_active("snippets"),
                     ))
+        if "converter" in active and self.doc_toolkit:
+            items.append(pystray.MenuItem(
+                "📄 문서 · 캡처(OCR) · PDF · 이미지 변환기",
+                lambda: self.doc_toolkit.toggle(),
+                checked=lambda item: self.doc_toolkit.is_active(),
+            ))
         active_tools = [tk for tk in TOOL_ORDER if tk in active]
         if active_tools:
             items.append(pystray.Menu.SEPARATOR)
