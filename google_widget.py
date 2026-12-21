@@ -589,7 +589,7 @@ def load_config():
             ins_at = (ei.index("timetable") + 1) if "timetable" in ei else len(ei)
             ei.insert(ins_at, "picker")
             cfg["enabled_items"] = ei
-        if prev_ver < 9 and isinstance(cfg.get("enabled_items"), list):
+        if prev_ver < 10 and isinstance(cfg.get("enabled_items"), list):
             ei = list(cfg["enabled_items"])
             ins_at = (ei.index("picker") + 1) if "picker" in ei else len(ei)
             for nk in ("seat", "notice"):
@@ -618,7 +618,7 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 9
+    cfg["unified_version"] = 10
     return cfg
 
 
