@@ -1,0 +1,805 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>쌤 데스크 맞춤 설정</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    font-family: 'Malgun Gothic', 'Segoe UI', sans-serif;
+    background: #f1f5f9; color: #0f172a;
+  }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+
+  .top-hero {
+    background: linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 60%, #0f766e 100%);
+    color: #ffffff; padding: 18px 24px 16px; flex-shrink: 0;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+  }
+  .hero-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .hero-title { font-size: 19px; font-weight: 800; letter-spacing: -0.3px; display: flex; align-items: center; gap: 8px; }
+  .first-badge {
+    background: rgba(255, 255, 255, 0.2); color: #fef08a; font-size: 11.5px; font-weight: 700;
+    padding: 3px 10px; border-radius: 999px; display: none;
+  }
+  .hero-sub {
+    margin-top: 5px; font-size: 12.5px; color: #dbeafe; line-height: 1.45;
+  }
+
+  .scroll-main {
+    flex: 1; overflow-y: auto; padding: 16px 20px 24px;
+  }
+
+  .step-card {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px;
+    padding: 18px 20px; margin-bottom: 14px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  }
+  .step-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;
+  }
+  .step-title-wrap { display: flex; align-items: center; gap: 9px; }
+  .step-num {
+    background: #dbeafe; color: #1d4ed8; font-size: 11.5px; font-weight: 800;
+    padding: 3px 9px; border-radius: 999px;
+  }
+  .step-title { font-size: 15.5px; font-weight: 800; color: #0f172a; }
+  .step-desc { font-size: 12.5px; color: #475569; line-height: 1.55; margin: 0 0 12px; }
+
+  .status-pill {
+    font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    background: #fef3c7; color: #b45309;
+  }
+  .status-pill.ok { background: #dcfce7; color: #15803d; }
+
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button {
+    font-family: 'Malgun Gothic', 'Segoe UI', sans-serif;
+    border-radius: 8px; cursor: pointer; transition: all .14s;
+  }
+  .btn-primary {
+    background: #2563eb; color: #ffffff; border: 1px solid #2563eb;
+    padding: 9px 15px; font-size: 13px; font-weight: 700;
+  }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-teal {
+    background: #0f766e; color: #ffffff; border: 1px solid #0f766e;
+    padding: 8px 14px; font-size: 12.5px; font-weight: 700;
+  }
+  .btn-teal:hover { background: #115e59; }
+  .btn-amber {
+    background: #d97706; color: #ffffff; border: 1px solid #d97706;
+    padding: 8px 14px; font-size: 12.5px; font-weight: 700;
+  }
+  .btn-amber:hover { background: #b45309; }
+  .btn-outline {
+    background: #ffffff; color: #334155; border: 1px solid #cbd5e1;
+    padding: 8px 13px; font-size: 12.5px; font-weight: 700;
+  }
+  .btn-outline:hover { background: #f8fafc; border-color: #94a3b8; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  /* 노션 사용 / 안 씀 선택 카드 */
+  .choice-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px;
+  }
+  .choice-card {
+    border: 2px solid #e2e8f0; border-radius: 11px; padding: 12px 14px;
+    background: #f8fafc; cursor: pointer; transition: all .15s;
+  }
+  .choice-card:hover { border-color: #cbd5e1; background: #ffffff; }
+  .choice-card.active-on {
+    border-color: #ca8a04; background: #fefce8;
+  }
+  .choice-card.active-off {
+    border-color: #475569; background: #f1f5f9;
+  }
+  .choice-head { font-size: 13.5px; font-weight: 800; margin-bottom: 4px; color: #0f172a; }
+  .choice-sub { font-size: 11.5px; color: #64748b; line-height: 1.45; }
+
+  .notice-box {
+    border-radius: 10px; padding: 11px 13px; font-size: 12px; line-height: 1.55; margin-bottom: 12px;
+  }
+  .notice-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; }
+  .notice-off { background: #f8fafc; border: 1px dashed #cbd5e1; color: #334155; display: none; }
+  .notice-ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+  .notice-err { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+
+  .field-row { margin-bottom: 11px; }
+  .field-grid-2 { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 11px; }
+  .lbl { display: block; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 5px; }
+  .input-group { display: flex; gap: 6px; align-items: center; }
+  input[type="text"], input[type="password"], select {
+    width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;
+    font: 12.5px 'Malgun Gothic', 'Segoe UI', sans-serif; background: #ffffff; color: #0f172a;
+  }
+  input:focus, select:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.14); }
+
+  .provision-box {
+    background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+    padding: 12px 14px; margin: 10px 0;
+  }
+  .provision-title { font-size: 12.5px; font-weight: 800; color: #92400e; margin-bottom: 6px; }
+
+  details.adv-box {
+    margin-top: 10px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; padding: 8px 12px;
+  }
+  details.adv-box summary {
+    font-size: 12px; font-weight: 700; color: #475569; cursor: pointer; padding: 3px 0;
+  }
+  .ds-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px;
+  }
+  .ds-grid label { font-size: 11.5px; font-weight: 700; color: #475569; }
+  .ds-grid input { margin-top: 3px; font-size: 11.5px; padding: 6px 8px; }
+
+  /* 학교 검색 */
+  .school-selected {
+    background: #f0fdfa; border: 1px solid #99f6e4; color: #115e59;
+    padding: 8px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 700; margin-bottom: 9px;
+  }
+  .school-list {
+    max-height: 155px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px;
+    background: #ffffff; margin-top: 6px; display: none;
+  }
+  .school-item {
+    padding: 8px 11px; border-bottom: 1px solid #f1f5f9; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .school-item:last-child { border-bottom: none; }
+  .school-item:hover { background: #f0fdfa; }
+  .school-nm { font-size: 12.5px; font-weight: 700; color: #0f172a; }
+  .school-addr { font-size: 11px; color: #64748b; margin-top: 2px; }
+  .school-pick-tag {
+    background: #ccfbf1; color: #0f766e; font-size: 11px; font-weight: 700;
+    padding: 3px 8px; border-radius: 6px; flex-shrink: 0;
+  }
+
+  /* 기능 체크박스 그리드 */
+  .tool-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;
+  }
+  .tool-chk {
+    display: flex; align-items: center; gap: 8px; padding: 8px 11px;
+    border: 1px solid #e2e8f0; border-radius: 9px; background: #f8fafc;
+    cursor: pointer; font-size: 12.5px; font-weight: 700; color: #1e293b;
+  }
+  .tool-chk:hover { background: #f1f5f9; }
+  .tool-chk input { width: 16px; height: 16px; accent-color: #2563eb; cursor: pointer; }
+
+  .sub-opts {
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid #f1f5f9;
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .sub-chk {
+    display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: #334155; cursor: pointer;
+  }
+  .sub-chk input { width: 15px; height: 15px; accent-color: #2563eb; }
+
+  .bottom-bar {
+    background: #ffffff; border-top: 1px solid #e2e8f0; padding: 12px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+  }
+  .summary-txt { font-size: 12px; font-weight: 700; color: #475569; }
+  .save-btn {
+    background: #1d4ed8; color: #ffffff; border: none; border-radius: 9px;
+    padding: 10px 22px; font-size: 13.5px; font-weight: 800;
+    box-shadow: 0 3px 10px rgba(29, 78, 216, 0.25);
+  }
+  .save-btn:hover { background: #1e40af; }
+</style>
+</head>
+<body>
+  <div class="top-hero">
+    <div class="hero-row">
+      <div class="hero-title">✨ 쌤 데스크 맞춤 설정</div>
+      <span class="first-badge" id="firstRunBadge">첫 실행 환영 가이드</span>
+    </div>
+    <div class="hero-sub">
+      구글 아이디 로그인 · 디지털 교무수첩(노션 사용 또는 빼기) · 근무 학교 급식까지 선생님께 딱 맞게 설정해 보세요.
+    </div>
+  </div>
+
+  <div class="scroll-main">
+    <!-- STEP 1: 구글 계정 로그인 -->
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">STEP 1</span>
+          <span class="step-title">구글 아이디 로그인 (캘린더 · Keep · 할 일)</span>
+        </div>
+        <span class="status-pill" id="googleStatusBadge">로그인 상태 확인 중...</span>
+      </div>
+      <p class="step-desc">
+        버튼을 눌러 선생님의 구글 아이디로 한 번만 로그인해 두면 <b>구글 캘린더 · Google Keep · Google Tasks</b>에 모두 자동 연결됩니다.
+      </p>
+      <div class="btn-row">
+        <button type="button" class="btn-primary" id="btnGoogleLogin">🔐 구글 아이디 로그인 창 열기</button>
+        <button type="button" class="btn-outline" id="btnGoogleSwitch">🔄 다른 구글 계정으로 전환 / 로그아웃</button>
+        <button type="button" class="btn-outline" id="btnGoogleCheck">상태 확인</button>
+      </div>
+    </div>
+
+    <!-- STEP 2: 교무수첩 (노션) 연동 또는 빼기 -->
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">STEP 2</span>
+          <span class="step-title">디지털 교무수첩 (노션) 설정 또는 기능 빼기</span>
+        </div>
+      </div>
+      <p class="step-desc">
+        노션(Notion)을 교무수첩으로 쓰신다면 연결하고, <b>노션을 쓰지 않으시면 [노션 안 씀]을 눌러 런처 바에서 깔끔하게 뺄 수 있습니다.</b>
+      </p>
+
+      <div class="choice-grid">
+        <div class="choice-card active-on" id="cardNotionOn">
+          <div class="choice-head">📓 노션 교무수첩 사용</div>
+          <div class="choice-sub">노션 계정(통합 토큰·페이지)을 연결해 노션 감성 빠른 기록 창에서 학생 관찰·출결·상담을 기록합니다.</div>
+        </div>
+        <div class="choice-card" id="cardNotionOff">
+          <div class="choice-head">🚫 노션 안 씀 (기능 빼기)</div>
+          <div class="choice-sub">런처 바에서 [교무수첩] 버튼과 호출 단축키를 완전히 제외합니다.</div>
+        </div>
+      </div>
+
+      <div class="notice-box notice-off" id="notionOffNotice">
+        ✅ <b>런처 바에서 [교무수첩] 기능을 제외합니다.</b><br>
+        구글 캘린더·메모·할 일·급식·판서·QR 도구만 심플하게 표시되며, 나중에 노션을 쓰실 때 언제든 런처 바의 <b>[설정]</b> 버튼에서 다시 켤 수 있습니다.
+      </div>
+
+      <div id="notionSetupBody">
+        <div class="notice-box notice-info">
+          <b>💡 처음 연결하시는 분을 위한 1분 순서</b><br>
+          ① <b>[노션 로그인 &amp; 토큰 발급 열기]</b> 클릭 → 노션 아이디로 로그인 후 <b>[새 API 통합]</b> 생성 → <b>시크릿 토큰(ntn_... 또는 secret_...)</b> 복사<br>
+          ② 교무수첩으로 쓸 노션 페이지 우측 상단 <b>[···] → [연결(Connections)]</b>에서 방금 만든 통합을 추가<br>
+          ③ 아래에 토큰을 붙여넣고 <b>[연결 확인 및 내 노션 불러오기]</b> 클릭 (빈 페이지에 교무수첩 DB 6종 자동 생성 가능!)
+        </div>
+
+        <div class="field-row">
+          <div class="btn-row" style="margin-bottom:8px;">
+            <button type="button" class="btn-outline" id="btnOpenNotionSite">🌐 1단계: 노션 로그인 &amp; 통합 토큰 발급 페이지 열기</button>
+          </div>
+          <label class="lbl" for="notionApiKey">노션 API 통합 토큰 (프라이빗 시크릿)</label>
+          <div class="input-group">
+            <input type="password" id="notionApiKey" placeholder="ntn_... 또는 secret_... 토큰 붙여넣기">
+            <button type="button" class="btn-outline" id="btnToggleNotionKey" style="flex-shrink:0;">보기</button>
+            <button type="button" class="btn-amber" id="btnDiscoverNotion" style="flex-shrink:0;">🔍 2단계: 연결 확인 및 내 노션 불러오기</button>
+          </div>
+        </div>
+
+        <div id="notionStatusBox" class="notice-box" style="display:none;"></div>
+
+        <div class="field-grid-2">
+          <div>
+            <label class="lbl" for="notionPageSelect">교무수첩 DB 6종을 자동 생성할 노션 페이지 (새로 만들 때만)</label>
+            <select id="notionPageSelect">
+              <option value="">-- 위 [연결 확인]을 누르면 공유된 노션 페이지가 표시됩니다 --</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl" for="className">우리 반 이름</label>
+            <input type="text" id="className" value="1반" placeholder="예: 1반, 3-2">
+          </div>
+        </div>
+
+        <div class="provision-box">
+          <div class="provision-title">✨ 아직 교무수첩 노션 양식이 없으신가요? (원클릭 자동 생성)</div>
+          <div style="font-size:11.5px; color:#78350f; margin-bottom:8px; line-height:1.45;">
+            위 목록에서 빈 노션 페이지를 고르거나 아래 칸에 노션 페이지 주소를 붙여넣고 버튼을 누르면,
+            <b>아동명부 · 관찰일지 · 출결 관리 · 교과/창체 누가기록 · 상담일지 · 수업일지</b> DB 6종을 자동 생성·연결합니다.
+          </div>
+          <div class="input-group">
+            <input type="text" id="notionPageManual" placeholder="(선택) 노션 페이지 링크(URL) 또는 페이지 ID 직접 붙여넣기">
+            <button type="button" class="btn-amber" id="btnProvisionDbs" style="flex-shrink:0;">✨ 교무수첩 DB 6종 자동 생성</button>
+          </div>
+        </div>
+
+        <details class="adv-box" id="notionAdvDetails">
+          <summary>⚙️ 고급 설정 (단축키 · 무료/AI 문장 정리 · 노션 DB ID 6종 직접 확인)</summary>
+          <div class="field-grid-2" style="margin-top:10px;">
+            <div>
+              <label class="lbl" for="aiApiKey">AI API 키 (선택 · 비워두면 내장 엔진으로 무료 작동)</label>
+              <input type="password" id="aiApiKey" placeholder="선택사항: Gemini 또는 OpenAI API 키">
+            </div>
+            <div>
+              <label class="lbl" for="notionHotkey">교무수첩 열기 단축키</label>
+              <select id="notionHotkey">
+                <option value="Ctrl+Shift+Space">Ctrl+Shift+Space</option>
+                <option value="Ctrl+Shift+Q">Ctrl+Shift+Q</option>
+                <option value="Alt+Shift+N">Alt+Shift+N</option>
+                <option value="F9">F9</option>
+              </select>
+            </div>
+          </div>
+          <div class="ds-grid">
+            <label>아동명부 DB ID<input type="text" id="ds_roster" placeholder="자동 매칭 또는 URL/ID 입력"></label>
+            <label>관찰일지 DB ID<input type="text" id="ds_observation" placeholder="자동 매칭 또는 URL/ID 입력"></label>
+            <label>출결 관리 DB ID<input type="text" id="ds_attendance" placeholder="자동 매칭 또는 URL/ID 입력"></label>
+            <label>교과·창체 누가기록 DB ID<input type="text" id="ds_subject_creative" placeholder="자동 매칭 또는 URL/ID 입력"></label>
+            <label>학생 상담일지 DB ID<input type="text" id="ds_counseling" placeholder="자동 매칭 또는 URL/ID 입력"></label>
+            <label>수업일지 DB ID<input type="text" id="ds_class_log" placeholder="자동 매칭 또는 URL/ID 입력"></label>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <!-- STEP 3: 우리 학교 급식 & 런처 바 버튼 맞춤 선택 -->
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">STEP 3</span>
+          <span class="step-title">근무 학교 급식 &amp; 런처 바 버튼 구성</span>
+        </div>
+      </div>
+
+      <label class="lbl">🏫 우리 학교 급식 설정 (전국 초·중·고·특수학교 실시간 검색)</label>
+      <div class="school-selected" id="selectedSchoolBox">선택된 학교: 미설정 (아래에서 학교 이름을 검색해 클릭해 주세요)</div>
+      <div class="input-group" style="margin-bottom:4px;">
+        <input type="text" id="schoolQuery" placeholder="학교 이름 입력 (예: 도안초, 청주, 서울교대부초...)">
+        <button type="button" class="btn-teal" id="btnSearchSchool" style="flex-shrink:0;">🔍 학교 검색</button>
+      </div>
+      <div class="school-list" id="schoolResults"></div>
+
+      <label class="lbl" style="margin-top:16px;">🧩 런처 바에 표시할 버튼 선택 (체크 해제한 기능은 바에서 빠집니다)</label>
+      <div class="tool-grid">
+        <label class="tool-chk"><input type="checkbox" id="chk_calendar" checked> 📅 구글 캘린더</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_keep" checked> 💡 Google Keep (메모)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_tasks" checked> ✅ Google Tasks (할 일)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_meal" checked> 🍱 학교 오늘의 급식</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_morning"> 🌱 아침활동 (학급 웹페이지)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_quicknote" checked> 📓 디지털 교무수첩 (노션)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_memo" checked> 📝 바탕화면 메모 (포스트잇)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_timer" checked> ⏱️ 수업 비주얼 타이머</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_timetable" checked> 🕒 시간표 · 학사일정 D-Day</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_picker" checked> 🎲 우리 반 학생 뽑기</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_snippets" checked> ✂️ 상용구 클립보드</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_panseo" checked> ✏️ 교실 칠판 판서</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_qr" checked> 🔳 QR코드 생성</label>
+      </div>
+
+      <div id="morningUrlWrap" style="display:none; margin-top:10px;">
+        <label class="lbl" for="morningUrl">🌱 아침활동 웹페이지 주소 (패들렛, 구글 사이트, 타이머, 앱스 스크립트 등)</label>
+        <input type="text" id="morningUrl" placeholder="https://...">
+      </div>
+
+      <div class="sub-opts">
+        <label class="sub-chk">
+          <input type="checkbox" id="chkAutostart" checked>
+          🚀 윈도우(컴퓨터)를 켤 때 바탕화면에 쌤 데스크 자동 실행하기
+        </label>
+        <label class="sub-chk">
+          <input type="checkbox" id="chkMessenger" checked>
+          ⭐ 충북소통메신저 받은쪽지 별표 클릭 시 Google Keep 자동 저장 및 일정 제안 사용
+        </label>
+      </div>
+    </div>
+
+    <!-- STEP 4: 자동 업데이트 (GitHub Releases + 공유 드라이브 하이브리드) -->
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">STEP 4</span>
+          <span class="step-title">자동 업데이트 설정 (GitHub Releases · 공유 드라이브)</span>
+        </div>
+        <span class="status-pill" id="appVerBadge">현재 v5.2</span>
+      </div>
+      <p class="step-desc">
+        <b>GitHub Releases</b>를 연결하면 집·직장 PC는 물론 <b>제3자(와이프·동료 선생님) PC에서도 별도 드라이브 없이</b> 새 버전이 자동으로 감지·다운로드됩니다.
+      </p>
+      <label class="sub-chk" style="margin-bottom:10px;">
+        <input type="checkbox" id="chkAutoUpdate" checked>
+        🔄 새 버전 자동 감지 및 원클릭 업데이트 알림 사용
+      </label>
+
+      <label class="lbl" for="githubRepo">🐙 GitHub 저장소 주소 (추천 · Public 저장소 <code>아이디/저장소명</code> 또는 URL)</label>
+      <div class="input-group" style="margin-bottom:10px;">
+        <input type="text" id="githubRepo" placeholder="예: myid/ssaem-desk  또는  https://github.com/myid/ssaem-desk">
+        <button type="button" class="btn-teal" id="btnCheckUpdate" style="flex-shrink:0;">🔍 지금 확인</button>
+      </div>
+
+      <label class="lbl" for="updateFolder">📂 로컬 공유 드라이브 폴더 (선택 · 구글 드라이브 G:\ 또는 OneDrive 동기화 폴더)</label>
+      <div class="input-group">
+        <input type="text" id="updateFolder" placeholder="예: G:\공유 드라이브\쌤데스크  (비워두면 GitHub만 사용)">
+        <button type="button" class="btn-outline" id="btnBrowseUpdate" style="flex-shrink:0;">📂 폴더 찾아보기</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom-bar">
+    <div class="summary-txt" id="summaryTxt">런처 바 구성 준비 중...</div>
+    <div class="btn-row">
+      <button type="button" class="btn-outline" id="btnClose">닫기</button>
+      <button type="button" class="save-btn" id="btnSaveAll">💾 설정 저장하고 쌤 데스크 시작하기</button>
+    </div>
+  </div>
+
+<script>
+(function() {
+  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'snippets', 'panseo', 'qr'];
+  const DS_KEYS = ['roster', 'observation', 'attendance', 'subject_creative', 'counseling', 'class_log'];
+  let useNotion = true;
+  let selectedMeal = { schoolName: '', atptCode: '', schulCode: '' };
+  let aiProvider = 'gemini';
+
+  function $(id) { return document.getElementById(id); }
+
+  function updateGoogleBadge(st) {
+    const badge = $('googleStatusBadge');
+    if (st && st.loggedIn) {
+      badge.className = 'status-pill ok';
+      badge.textContent = st.email ? ('✅ 구글 연결됨: ' + st.email) : '✅ 구글 로그인 확인됨';
+    } else {
+      badge.className = 'status-pill';
+      badge.textContent = '🔐 위 버튼으로 구글 로그인을 진행해 주세요';
+    }
+  }
+  window.__onGoogleStatusUpdate = updateGoogleBadge;
+
+  function setNotionMode(flag) {
+    useNotion = !!flag;
+    $('cardNotionOn').className = 'choice-card' + (useNotion ? ' active-on' : '');
+    $('cardNotionOff').className = 'choice-card' + (!useNotion ? ' active-off' : '');
+    $('notionSetupBody').style.display = useNotion ? 'block' : 'none';
+    $('notionOffNotice').style.display = useNotion ? 'none' : 'block';
+    $('chk_quicknote').checked = useNotion;
+    updateSummary();
+  }
+
+  function syncMorningVisibility() {
+    $('morningUrlWrap').style.display = $('chk_morning').checked ? 'block' : 'none';
+    updateSummary();
+  }
+
+  function updateSchoolBox() {
+    const box = $('selectedSchoolBox');
+    if (selectedMeal.schoolName && selectedMeal.schulCode) {
+      box.textContent = '🏫 현재 선택된 학교: ' + selectedMeal.schoolName +
+        (selectedMeal.officeName ? (' (' + selectedMeal.officeName + ')') : '');
+    } else {
+      box.textContent = '🏫 선택된 학교: 아직 설정되지 않음 (아래에서 학교 이름을 검색해 클릭해 주세요)';
+    }
+  }
+
+  function getEnabledKeys() {
+    const list = [];
+    ALL_KEYS.forEach(k => {
+      if ($('chk_' + k) && $('chk_' + k).checked) list.push(k);
+    });
+    return list.length ? list : ['calendar'];
+  }
+
+  function updateSummary() {
+    const keys = getEnabledKeys();
+    const notionTxt = useNotion ? '교무수첩(노션) 포함' : '교무수첩(노션) 제외됨';
+    $('summaryTxt').textContent = '런처 바에 총 ' + keys.length + '개 버튼 표시 (' + notionTxt + ')';
+  }
+
+  function showNotionStatus(kind, msg) {
+    const box = $('notionStatusBox');
+    box.style.display = 'block';
+    box.className = 'notice-box ' + (kind === 'ok' ? 'notice-ok' : (kind === 'err' ? 'notice-err' : 'notice-info'));
+    box.textContent = msg;
+  }
+
+  function fillDataSources(ds) {
+    if (!ds) return;
+    DS_KEYS.forEach(k => {
+      if (ds[k]) $('ds_' + k).value = ds[k];
+    });
+  }
+
+  function collectDataSources() {
+    const out = {};
+    DS_KEYS.forEach(k => {
+      out[k] = ($('ds_' + k).value || '').trim();
+    });
+    return out;
+  }
+
+  // 이벤트 바인딩
+  $('cardNotionOn').onclick = () => setNotionMode(true);
+  $('cardNotionOff').onclick = () => setNotionMode(false);
+  $('chk_quicknote').onchange = (e) => setNotionMode(e.target.checked);
+  $('chk_morning').onchange = syncMorningVisibility;
+  ALL_KEYS.forEach(k => {
+    if (k !== 'quicknote' && k !== 'morning') {
+      $('chk_' + k).addEventListener('change', updateSummary);
+    }
+  });
+
+  $('btnToggleNotionKey').onclick = () => {
+    const inp = $('notionApiKey');
+    const isPw = inp.type === 'password';
+    inp.type = isPw ? 'text' : 'password';
+    $('btnToggleNotionKey').textContent = isPw ? '숨김' : '보기';
+  };
+
+  $('btnGoogleLogin').onclick = async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    $('googleStatusBadge').textContent = '로그인 창이 열렸습니다...';
+    await window.pywebview.api.open_google_login(false);
+  };
+
+  $('btnGoogleSwitch').onclick = async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    $('googleStatusBadge').textContent = '계정 전환 창을 여는 중...';
+    await window.pywebview.api.open_google_login(true);
+  };
+
+  $('btnGoogleCheck').onclick = async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const st = await window.pywebview.api.check_google_status();
+    updateGoogleBadge(st);
+  };
+
+  $('btnOpenNotionSite').onclick = () => {
+    if (window.pywebview && window.pywebview.api) {
+      window.pywebview.api.open_external_url('https://www.notion.so/profile/integrations');
+    }
+  };
+
+  $('btnDiscoverNotion').onclick = async () => {
+    const key = $('notionApiKey').value.trim();
+    if (!key) {
+      showNotionStatus('err', '먼저 노션 API 통합 토큰(ntn_... 또는 secret_...)을 입력해 주세요.');
+      $('notionApiKey').focus();
+      return;
+    }
+    $('btnDiscoverNotion').disabled = true;
+    showNotionStatus('info', '노션 워크스페이스와 연결된 페이지·데이터베이스를 탐색하고 있습니다...');
+    try {
+      const res = await window.pywebview.api.discover_notion(key);
+      if (!res || !res.ok) {
+        showNotionStatus('err', (res && res.error) || '노션 연결에 실패했습니다.');
+        return;
+      }
+      const sel = $('notionPageSelect');
+      sel.textContent = '';
+      const pages = res.pages || [];
+      if (pages.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '-- 공유된 일반 페이지가 없습니다 (노션 페이지 [...] → [연결]을 추가하거나 아래에 URL 입력) --';
+        sel.appendChild(opt);
+      } else {
+        pages.forEach(p => {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = '📄 ' + p.title;
+          sel.appendChild(opt);
+        });
+      }
+      fillDataSources(res.matched || {});
+      const matchedCount = Object.values(res.matched || {}).filter(Boolean).length;
+      let msg = '✅ [' + (res.workspaceName || '노션') + '] 연결 성공! ';
+      if (matchedCount >= 4) {
+        msg += '기존 교무수첩 데이터베이스 ' + matchedCount + '종을 자동으로 찾아 연결했습니다.';
+      } else if (pages.length > 0) {
+        msg += '공유된 페이지 ' + pages.length + '개를 불러왔습니다. 아래 [교무수첩 DB 6종 자동 생성]을 누르면 새 교무수첩이 즉시 만들어집니다!';
+      } else {
+        msg += '교무수첩으로 사용할 노션 페이지 우측 상단 [...] → [연결]에서 통합을 추가한 뒤 다시 눌러 주세요.';
+      }
+      showNotionStatus('ok', msg);
+    } catch (e) {
+      showNotionStatus('err', '노션 탐색 중 오류가 발생했습니다: ' + e);
+    } finally {
+      $('btnDiscoverNotion').disabled = false;
+    }
+  };
+
+  $('btnProvisionDbs').onclick = async () => {
+    const key = $('notionApiKey').value.trim();
+    if (!key) {
+      showNotionStatus('err', '먼저 노션 API 통합 토큰을 입력해 주세요.');
+      return;
+    }
+    const targetPage = ($('notionPageManual').value || '').trim() || $('notionPageSelect').value;
+    if (!targetPage) {
+      showNotionStatus('err', '위 목록에서 노션 페이지를 선택하거나, 노션 페이지 링크(URL)를 입력해 주세요.');
+      return;
+    }
+    const clsName = ($('className').value || '1반').trim();
+    $('btnProvisionDbs').disabled = true;
+    showNotionStatus('info', '선택한 노션 페이지 안에 교무수첩 DB 6종(아동명부·관찰·출결·누가기록·상담·수업일지)을 생성하고 있습니다... (약 3~6초)');
+    try {
+      const res = await window.pywebview.api.provision_notion_dbs(key, targetPage, clsName);
+      if (!res || !res.ok) {
+        showNotionStatus('err', (res && res.error) || '교무수첩 DB 자동 생성에 실패했습니다.');
+        return;
+      }
+      fillDataSources(res.dataSources || {});
+      showNotionStatus('ok', '🎉 교무수첩 DB 6종 생성 및 자동 연결이 모두 완료되었습니다! 이제 하단의 [설정 저장]을 누르면 바로 사용하실 수 있습니다.');
+    } catch (e) {
+      showNotionStatus('err', 'DB 생성 중 오류: ' + e);
+    } finally {
+      $('btnProvisionDbs').disabled = false;
+    }
+  };
+
+  async function doSchoolSearch() {
+    const q = $('schoolQuery').value.trim();
+    if (!q) {
+      $('schoolQuery').focus();
+      return;
+    }
+    $('btnSearchSchool').disabled = true;
+    const box = $('schoolResults');
+    box.style.display = 'block';
+    box.textContent = '';
+    const loading = document.createElement('div');
+    loading.className = 'school-item';
+    loading.textContent = '전국 학교 검색 중...';
+    box.appendChild(loading);
+
+    try {
+      const res = await window.pywebview.api.search_schools(q);
+      box.textContent = '';
+      const schools = (res && res.schools) || [];
+      if (!schools.length) {
+        const empty = document.createElement('div');
+        empty.className = 'school-item';
+        empty.textContent = (res && res.error) ? res.error : '검색 결과가 없습니다. 학교명을 다시 확인해 주세요.';
+        box.appendChild(empty);
+        return;
+      }
+      schools.forEach(sc => {
+        const row = document.createElement('div');
+        row.className = 'school-item';
+        const left = document.createElement('div');
+        const nm = document.createElement('div');
+        nm.className = 'school-nm';
+        nm.textContent = sc.schoolName + ' (' + sc.officeName + ')';
+        const addr = document.createElement('div');
+        addr.className = 'school-addr';
+        addr.textContent = sc.address || sc.kind || '';
+        left.append(nm, addr);
+
+        const tag = document.createElement('span');
+        tag.className = 'school-pick-tag';
+        tag.textContent = '선택';
+        row.append(left, tag);
+        row.onclick = () => {
+          selectedMeal = {
+            schoolName: sc.schoolName,
+            officeName: sc.officeName,
+            atptCode: sc.atptCode,
+            schulCode: sc.schulCode,
+          };
+          updateSchoolBox();
+          $('chk_meal').checked = true;
+          box.style.display = 'none';
+          updateSummary();
+        };
+        box.appendChild(row);
+      });
+    } finally {
+      $('btnSearchSchool').disabled = false;
+    }
+  }
+
+  $('btnSearchSchool').onclick = doSchoolSearch;
+  $('schoolQuery').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); doSchoolSearch(); }
+  });
+
+  $('btnBrowseUpdate').onclick = async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const chosen = await window.pywebview.api.browse_update_folder($('updateFolder').value || '');
+    if (chosen) $('updateFolder').value = chosen;
+  };
+
+  $('btnCheckUpdate').onclick = async () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    $('btnCheckUpdate').disabled = true;
+    try {
+      await window.pywebview.api.check_update_now(
+        $('updateFolder').value || '',
+        $('githubRepo').value || ''
+      );
+    } finally {
+      $('btnCheckUpdate').disabled = false;
+    }
+  };
+
+  $('btnClose').onclick = () => {
+    if (window.pywebview && window.pywebview.api) window.pywebview.api.close_wizard();
+  };
+
+  $('btnSaveAll').onclick = async () => {
+    if (useNotion && !$('notionApiKey').value.trim()) {
+      const proceed = confirm(
+        '노션 API 통합 토큰이 아직 입력되지 않았습니다.\n\n' +
+        '• 노션을 쓰지 않으신다면 [취소]를 누른 뒤 [🚫 노션 안 씀(기능 빼기)]을 선택해 주세요.\n' +
+        '• 일단 저장하고 나중에 노션 토큰을 입력하시려면 [확인]을 눌러 주세요.'
+      );
+      if (!proceed) return;
+    }
+    $('btnSaveAll').disabled = true;
+    $('btnSaveAll').textContent = '저장 및 적용 중...';
+    const payload = {
+      enabledItems: getEnabledKeys(),
+      useNotion: useNotion,
+      morningUrl: ($('morningUrl').value || '').trim(),
+      meal: selectedMeal,
+      autostart: $('chkAutostart').checked,
+      messengerToKeep: $('chkMessenger').checked,
+      autoUpdate: {
+        enabled: $('chkAutoUpdate').checked,
+        githubRepo: ($('githubRepo').value || '').trim(),
+        folder: ($('updateFolder').value || '').trim(),
+      },
+      notion: {
+        notionApiKey: ($('notionApiKey').value || '').trim(),
+        className: ($('className').value || '1반').trim() || '1반',
+        hotkey: $('notionHotkey').value || 'Ctrl+Shift+Space',
+        aiProvider: aiProvider,
+        aiApiKey: ($('aiApiKey').value || '').trim(),
+        dataSources: collectDataSources(),
+      },
+    };
+    try {
+      await window.pywebview.api.save_all(payload);
+    } catch (e) {
+      alert('설정 저장 중 오류가 발생했습니다: ' + e);
+      $('btnSaveAll').disabled = false;
+      $('btnSaveAll').textContent = '💾 설정 저장하고 쌤 데스크 시작하기';
+    }
+  };
+
+  async function init() {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const d = await window.pywebview.api.get_init_data();
+    if (d.isFirstRun) {
+      $('firstRunBadge').style.display = 'inline-block';
+    }
+    updateGoogleBadge(d.googleStatus);
+
+    const enabled = d.enabledItems || ALL_KEYS;
+    ALL_KEYS.forEach(k => {
+      if ($('chk_' + k)) $('chk_' + k).checked = enabled.includes(k);
+    });
+    setNotionMode(!!d.useNotion);
+
+    $('morningUrl').value = d.morningUrl || '';
+    syncMorningVisibility();
+
+    if (d.meal) {
+      selectedMeal = {
+        schoolName: d.meal.schoolName || '',
+        atptCode: d.meal.atptCode || '',
+        schulCode: d.meal.schulCode || '',
+      };
+      updateSchoolBox();
+    }
+
+    $('chkAutostart').checked = !!d.autostart;
+    $('chkMessenger').checked = d.messengerToKeep !== false;
+    if (d.appVersion && $('appVerBadge')) {
+      $('appVerBadge').textContent = '현재 v' + d.appVersion;
+    }
+    if (d.autoUpdate) {
+      $('chkAutoUpdate').checked = d.autoUpdate.enabled !== false;
+      $('githubRepo').value = d.autoUpdate.githubRepo || '';
+      $('updateFolder').value = d.autoUpdate.folder || '';
+    }
+
+    if (d.notion) {
+      $('notionApiKey').value = d.notion.notionApiKey || '';
+      $('className').value = d.notion.className || '1반';
+      if (d.notion.hotkey) $('notionHotkey').value = d.notion.hotkey;
+      aiProvider = d.notion.aiProvider || 'gemini';
+      $('aiApiKey').value = d.notion.aiApiKey || '';
+      fillDataSources(d.notion.dataSources || {});
+    }
+    updateSummary();
+  }
+
+  if (window.pywebview && window.pywebview.api) init();
+  else window.addEventListener('pywebviewready', init);
+})();
+</script>
+</body>
+</html>

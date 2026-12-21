@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Backups & logs
+*_backup_*.py
+apply_log.txt
+*.log
+
+# Build artifacts & installers (upload .exe to GitHub Releases instead)
+build/dist/
+build/work/
+build/*.exe
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Local secrets / user data (just in case)
+.env
+*.local.json
+config.json
+sticky_memos.json
+classroom_tools.json
+quick_note_data/
+webview/
