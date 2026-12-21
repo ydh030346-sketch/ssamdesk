@@ -3392,6 +3392,7 @@ class ScreenCaptureOverlay(WF.Form):
     """전체 가상 화면(듀얼 모니터 포함)에서 영역을 드래그 캡처해 Panseo 판서로 즉시 전송합니다."""
 
     def __init__(self, on_captured=None):
+        super().__init__()
         self.on_captured = on_captured
         self._dragging = False
         self._start = SD.Point(0, 0)
@@ -3560,6 +3561,7 @@ class ClassBellToastForm(WF.Form):
     """포커스를 빼앗지 않고 우하단에 은은하게 페이드 인/아웃되는 수업/쉬는시간 알림 카드."""
 
     def __init__(self):
+        super().__init__()
         self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
         self.ShowInTaskbar = False
         self.TopMost = True
@@ -3746,6 +3748,7 @@ def _draw_seat_grid(g, rect, rows, cols, assignments, locked, empty_seats, board
 
 class TvSeatForm(WF.Form):
     def __init__(self, manager):
+        super().__init__()
         self.manager = manager
         self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
         self.StartPosition = WF.FormStartPosition.Manual
@@ -3791,6 +3794,7 @@ class TvSeatForm(WF.Form):
 
 class TvScoreboardForm(WF.Form):
     def __init__(self, manager):
+        super().__init__()
         self.manager = manager
         self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
         self.StartPosition = WF.FormStartPosition.Manual
@@ -3873,6 +3877,7 @@ class SeatScoreboardForm(WF.Form):
     """자리 바꾸기 & 모둠 점수판 통합 WinForms 창."""
 
     def __init__(self, manager):
+        super().__init__()
         self.manager = manager
         self._cell_rects = {}
         self._mode = "seats"
@@ -4302,6 +4307,7 @@ DEFAULT_NOTICE_CHIPS = [
 
 class TvNoticeForm(WF.Form):
     def __init__(self):
+        super().__init__()
         self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
         self.StartPosition = WF.FormStartPosition.Manual
         self.BackColor = c_hex("#14532D")
@@ -4347,6 +4353,7 @@ class NoticeGeneratorForm(WF.Form):
     """NEIS 시간표 + 학사일정 D-Day + 준비물 상용구 칩을 결합한 알림장 원클릭 생성기."""
 
     def __init__(self, manager):
+        super().__init__()
         self.manager = manager
         self._selected_chips = set()
 
