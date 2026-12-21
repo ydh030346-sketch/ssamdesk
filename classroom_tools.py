@@ -150,13 +150,72 @@ def draw_pushpin(g, cx, cy, pinned=True, color=None):
     brush.Dispose()
 
 
+def _ensure_soft_bgm_wav():
+    """따뜻한 일렉트릭 피아노/오르골 톤의 은은한 수업 전환 BGM WAV를 생성·캐시합니다."""
+    import struct, tempfile, wave
+    wav_path = os.path.join(tempfile.gettempdir(), "ssaemdesk_soft_bgm_v2.wav")
+    if os.path.exists(wav_path) and os.path.getsize(wav_path) > 40000:
+        return wav_path
+    sr = 22050
+    dur = 4.2
+    n = int(sr * dur)
+    buf = [0.0] * n
+    # 부드러운 Cmaj9 -> Fmaj7 -> G6 아르페지오 (시작시간, 주파수, 지속, 볼륨)
+    notes = [
+        (0.00, 261.63, 2.2, 0.16),  # C4
+        (0.28, 329.63, 2.0, 0.14),  # E4
+        (0.56, 392.00, 1.9, 0.13),  # G4
+        (0.84, 493.88, 1.8, 0.11),  # B4
+        (1.12, 587.33, 1.9, 0.10),  # D5
+        (1.65, 349.23, 2.1, 0.14),  # F4
+        (1.93, 440.00, 2.0, 0.13),  # A4
+        (2.21, 523.25, 1.9, 0.12),  # C5
+        (2.52, 659.25, 1.6, 0.10),  # E5
+        (2.90, 523.25, 1.3, 0.09),  # C5 (soft resolve)
+    ]
+    two_pi = 2.0 * math.pi
+    for t0, freq, ndur, amp in notes:
+        i0 = int(t0 * sr)
+        i1 = min(n, int((t0 + ndur) * sr))
+        for i in range(i0, i1):
+            t = (i - i0) / float(sr)
+            # 부드러운 어택(25ms) + 지수 감쇠
+            att = min(1.0, t / 0.025)
+            dec = math.exp(-t * 1.9)
+            env = att * dec
+            # 기본음 + 2배음/3배음 아주 살짝 섞어 따뜻한 벨/피아노 음색
+            sig = (
+                math.sin(two_pi * freq * t)
+                + 0.24 * math.sin(two_pi * freq * 2.0 * t) * math.exp(-t * 3.5)
+                + 0.08 * math.sin(two_pi * freq * 3.0 * t) * math.exp(-t * 5.0)
+            )
+            buf[i] += sig * env * amp
+    # 끝부분 0.45s 부드러운 페이드아웃 + 노멀라이즈
+    fade_n = int(sr * 0.45)
+    for k in range(fade_n):
+        idx = n - fade_n + k
+        if idx >= 0:
+            buf[idx] *= (1.0 - k / float(fade_n))
+    peak = max([abs(x) for x in buf] + [1e-6])
+    scale = min(1.0, 0.82 / peak)
+    with wave.open(wav_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        for x in buf:
+            v = int(max(-32767, min(32767, x * scale * 32767)))
+            frames += struct.pack("<h", v)
+        wf.writeframes(bytes(frames))
+    return wav_path
+
+
 def play_chime_async():
-    """부드러운 3음 상승 차임 (백그라운드 스레드)."""
+    """따뜻하고 은은한 수업 전환 BGM(오르골/일렉트릭 피아노)을 비동기로 재생합니다."""
     def _run():
         try:
-            for freq, dur in [(523, 140), (659, 140), (784, 260), (1047, 360)]:
-                winsound.Beep(freq, dur)
-                time.sleep(0.03)
+            wp = _ensure_soft_bgm_wav()
+            winsound.PlaySound(wp, winsound.SND_FILENAME | winsound.SND_ASYNC)
         except Exception:
             try:
                 winsound.MessageBeep(winsound.MB_ICONASTERISK)
@@ -3573,7 +3632,7 @@ class ClassBellToastForm(WF.Form):
         self.ShowInTaskbar = False
         self.TopMost = True
         self.StartPosition = WF.FormStartPosition.Manual
-        self.Size = SD.Size(308, 76)
+        self.Size = SD.Size(480, 126)
         self.BackColor = c_hex("#FFFFFF")
         self.DoubleBuffered = True
         self.Opacity = 0.0
@@ -3592,16 +3651,16 @@ class ClassBellToastForm(WF.Form):
         self._timer.Interval = 40
         self._timer.Tick += self._on_tick
 
-    def show_toast(self, title, body, accent="#10B981", hold_ms=6500):
+    def show_toast(self, title, body, accent="#10B981", hold_ms=7500):
         self._title = title
         self._body = body
         self._accent = accent
-        self._hold_ticks = max(25, int(hold_ms / 40))
+        self._hold_ticks = max(30, int(hold_ms / 40))
         self._phase = "in"
         self._tick_count = 0
         try:
             wa = WF.Screen.PrimaryScreen.WorkingArea
-            self.Location = SD.Point(wa.Right - self.Width - 18, wa.Bottom - self.Height - 18)
+            self.Location = SD.Point(wa.Right - self.Width - 26, wa.Bottom - self.Height - 26)
         except Exception:
             pass
         if not self.Visible:
@@ -3624,9 +3683,9 @@ class ClassBellToastForm(WF.Form):
 
     def _on_tick(self, s, e):
         if self._phase == "in":
-            op = min(0.95, self.Opacity + 0.12)
+            op = min(0.96, self.Opacity + 0.12)
             self.Opacity = op
-            if op >= 0.95:
+            if op >= 0.96:
                 self._phase = "hold"
                 self._tick_count = 0
         elif self._phase == "hold":
@@ -3646,21 +3705,25 @@ class ClassBellToastForm(WF.Form):
         g.SmoothingMode = SD2D.SmoothingMode.AntiAlias
         g.TextRenderingHint = SD.Text.TextRenderingHint.ClearTypeGridFit
         acc_br = SD.SolidBrush(c_hex(self._accent))
-        g.FillRectangle(acc_br, 0, 0, 6, self.Height)
+        g.FillRectangle(acc_br, 0, 0, 10, self.Height)
         acc_br.Dispose()
-        bd = SD.Pen(c_hex("#CBD5E1"), 1)
+        # 부드러운 포인트 배지 배경
+        tint_br = SD.SolidBrush(c_hex(self._accent, 22))
+        g.FillRectangle(tint_br, 10, 0, self.Width - 10, 56)
+        tint_br.Dispose()
+        bd = SD.Pen(c_hex("#CBD5E1"), 1.5)
         g.DrawRectangle(bd, 0, 0, self.Width - 1, self.Height - 1)
         bd.Dispose()
 
-        tf = SD.Font("Malgun Gothic", 9.8, SD.FontStyle.Bold)
-        bf = SD.Font("Malgun Gothic", 8.8)
-        hf = SD.Font("Malgun Gothic", 7.3)
+        tf = SD.Font("Malgun Gothic", 15.0, SD.FontStyle.Bold)
+        bf = SD.Font("Malgun Gothic", 12.0)
+        hf = SD.Font("Malgun Gothic", 8.5)
         tbr = SD.SolidBrush(c_hex("#0F172A"))
-        bbr = SD.SolidBrush(c_hex("#475569"))
+        bbr = SD.SolidBrush(c_hex("#334155"))
         hbr = SD.SolidBrush(c_hex("#94A3B8"))
-        g.DrawString(self._title, tf, tbr, 18.0, 14.0)
-        g.DrawString(self._body, bf, bbr, 18.0, 39.0)
-        g.DrawString("클릭하여 닫기", hf, hbr, float(self.Width - 78), 10.0)
+        g.DrawString(self._title, tf, tbr, 26.0, 18.0)
+        g.DrawString(self._body, bf, bbr, 26.0, 68.0)
+        g.DrawString("클릭하여 닫기", hf, hbr, float(self.Width - 96), 14.0)
         tbr.Dispose(); bbr.Dispose(); hbr.Dispose()
         tf.Dispose(); bf.Dispose(); hf.Dispose()
 
