@@ -24,7 +24,7 @@ import time
 import urllib.error
 import urllib.request
 
-APP_VERSION = "6.1"
+APP_VERSION = "7.1"
 # 본인 GitHub 저장소 기본값 — 제3자(와이프·동료 선생님) PC에서도 별도 설정 없이 자동 업데이트됩니다!
 DEFAULT_GITHUB_REPO = "ydh030346-sketch/ssamdesk"
 
