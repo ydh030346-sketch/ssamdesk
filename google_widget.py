@@ -102,13 +102,13 @@ USER_AGENT = (
 )
 
 WEB_WIDGET_ORDER = ["calendar", "keep", "tasks", "morning", "meal"]
-CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "snippets"]
-TOOL_ORDER = ["panseo", "qr"]
+CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snippets"]
+TOOL_ORDER = ["panseo", "capture", "qr"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "snippets", "panseo", "qr",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "panseo", "capture", "qr",
 ]
-CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "panseo", "qr"]
+CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "panseo", "capture", "qr"]
 WIDGET_ORDER = WEB_WIDGET_ORDER  # 호환 유지
 
 WIDGETS = {
@@ -214,6 +214,26 @@ WIDGETS = {
         "tint_rgb": (253, 242, 248),
         "icon": "picker.png",
     },
+    "seat": {
+        "title": "자리 바꾸기 · 모둠 점수판",
+        "header_short": "자리·점수판",
+        "short": "자리/점수",
+        "is_classroom_tool": True,
+        "rgb": (37, 99, 235),
+        "hover_rgb": (29, 78, 216),
+        "tint_rgb": (239, 246, 255),
+        "icon": "seat.png",
+    },
+    "notice": {
+        "title": "알림장 원클릭 생성기",
+        "header_short": "알림장",
+        "short": "알림장",
+        "is_classroom_tool": True,
+        "rgb": (13, 148, 136),
+        "hover_rgb": (15, 118, 110),
+        "tint_rgb": (204, 251, 241),
+        "icon": "notice.png",
+    },
     "snippets": {
         "title": "상용구 클립보드",
         "header_short": "상용구",
@@ -233,6 +253,16 @@ WIDGETS = {
         "hover_rgb": (217, 119, 6),
         "tint_rgb": (254, 243, 199),
         "icon": "panseo.png",
+    },
+    "capture": {
+        "title": "화면 캡처 → 판서 보내기",
+        "header_short": "캡처→판서",
+        "short": "캡처판서",
+        "is_external_tool": True,
+        "rgb": (2, 132, 199),
+        "hover_rgb": (3, 105, 161),
+        "tint_rgb": (224, 242, 254),
+        "icon": "capture.png",
     },
     "qr": {
         "title": "QR코드 생성",
@@ -559,11 +589,22 @@ def load_config():
             ins_at = (ei.index("timetable") + 1) if "timetable" in ei else len(ei)
             ei.insert(ins_at, "picker")
             cfg["enabled_items"] = ei
+        if prev_ver < 9 and isinstance(cfg.get("enabled_items"), list):
+            ei = list(cfg["enabled_items"])
+            ins_at = (ei.index("picker") + 1) if "picker" in ei else len(ei)
+            for nk in ("seat", "notice"):
+                if nk not in ei:
+                    ei.insert(ins_at, nk)
+                    ins_at += 1
+            if "capture" not in ei:
+                cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
+                ei.insert(cap_at, "capture")
+            cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "snippets", "panseo", "qr"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "panseo", "capture", "qr"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -577,7 +618,7 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 8
+    cfg["unified_version"] = 9
     return cfg
 
 
@@ -1350,8 +1391,14 @@ class UnifiedDock:
                 self.app.classroom_tools.toggle_timetable()
             elif ck == "picker" and self.app.classroom_tools:
                 self.app.classroom_tools.toggle_picker()
+            elif ck == "seat" and self.app.classroom_tools:
+                self.app.classroom_tools.toggle_seat()
+            elif ck == "notice" and self.app.classroom_tools:
+                self.app.classroom_tools.toggle_notice()
             elif ck == "snippets" and self.app.classroom_tools:
                 self.app.classroom_tools.toggle_snippets()
+            elif ck == "capture" and self.app.classroom_tools:
+                self.app.classroom_tools.start_capture_to_panseo()
             elif ck in TOOL_ORDER:
                 self.app.tools[ck].trigger()
             elif ck == "dock_settings":
@@ -1504,6 +1551,10 @@ class UnifiedDock:
                     add_item("🕒 우리 반 시간표 · 학사일정 D-Day", self.app.classroom_tools.toggle_timetable, checked=self.app.classroom_tools.is_active("timetable"))
                 if "picker" in ct_active:
                     add_item("🎲 우리 반 학생 뽑기", self.app.classroom_tools.toggle_picker, checked=self.app.classroom_tools.is_active("picker"))
+                if "seat" in ct_active:
+                    add_item("🪑 자리 바꾸기 · 모둠 점수판", self.app.classroom_tools.toggle_seat, checked=self.app.classroom_tools.is_active("seat"))
+                if "notice" in ct_active:
+                    add_item("📋 알림장 원클릭 생성기", self.app.classroom_tools.toggle_notice, checked=self.app.classroom_tools.is_active("notice"))
                 if "snippets" in ct_active:
                     add_item("✂️ 상용구 클립보드", self.app.classroom_tools.toggle_snippets, checked=self.app.classroom_tools.is_active("snippets"))
 
@@ -1511,6 +1562,9 @@ class UnifiedDock:
         if active_tools:
             menu.Items.Add(WF.ToolStripSeparator())
             for tk_key in active_tools:
+                if tk_key == "capture":
+                    add_item("📸 화면 캡처 → 판서 보내기", lambda: self.app.classroom_tools.start_capture_to_panseo() if self.app.classroom_tools else None)
+                    continue
                 tool = self.app.tools[tk_key]
                 act = tool.is_active()
                 add_item(f"{WIDGETS[tk_key]['title']}  ({'실행중' if act else '실행'})", tool.trigger, checked=act)
@@ -4573,6 +4627,18 @@ class App:
                         lambda: self.classroom_tools.toggle_picker(),
                         checked=lambda item: self.classroom_tools.is_active("picker"),
                     ))
+                if "seat" in ct_active:
+                    items.append(pystray.MenuItem(
+                        "🪑 자리 바꾸기 · 모둠 점수판",
+                        lambda: self.classroom_tools.toggle_seat(),
+                        checked=lambda item: self.classroom_tools.is_active("seat"),
+                    ))
+                if "notice" in ct_active:
+                    items.append(pystray.MenuItem(
+                        "📋 알림장 원클릭 생성기",
+                        lambda: self.classroom_tools.toggle_notice(),
+                        checked=lambda item: self.classroom_tools.is_active("notice"),
+                    ))
                 if "snippets" in ct_active:
                     items.append(pystray.MenuItem(
                         "✂️ 상용구 클립보드",
@@ -4583,6 +4649,12 @@ class App:
         if active_tools:
             items.append(pystray.Menu.SEPARATOR)
             for tk_key in active_tools:
+                if tk_key == "capture":
+                    items.append(pystray.MenuItem(
+                        "📸 화면 캡처 → 판서 보내기",
+                        lambda: self.classroom_tools.start_capture_to_panseo() if self.classroom_tools else None,
+                    ))
+                    continue
                 t = self.tools[tk_key]
                 items.append(pystray.MenuItem(
                     f"{t.meta['title']} 실행",

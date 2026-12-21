@@ -23,17 +23,17 @@
 | 파일 | 언어 | 역할 |
 |---|---|---|
 | `google_widget.py` | Python | **메인 런처**: 초슬림 아이콘 메뉴바(`UnifiedDock`), 화이트 말풍선 툴팁(`DockTooltipPopup`), 자석 스냅(`snap_rect_to_screen_edges`), 수업/업무 모드 전환, 구글 캘린더·Keep·Tasks·아침활동·급식 WebView2 창, 노션 교무수첩 임베드, 충북소통메신저 별표→Keep 연동, 맞춤 설정 마법사 API, 트레이 메뉴, `--selftest` / `--test-live` |
-| `classroom_tools.py` | Python | **교실 도구 4종 (Pure WinForms)**: ① `VisualTimerForm`(원형 파이 타이머·스톱워치·TV 크게), ② `TimetableDdayForm`(NEIS 월~금 병렬 조회 + 학사일정 D-Day + 이지에듀 진도·시수 3번째 탭) & `TvTimetableForm`(듀얼모니터 교실 TV 바탕화면 실시간 시간표 위젯), ③ `SnippetsForm`(상용구 클립보드 + K-에듀파인 공문서 기본 서식 5종 & 생성기), ④ `RandomPickerForm`(우리 반 학생 뽑기 · 노션 명부 불러오기 · 룰렛 · TV 크게) |
+| `classroom_tools.py` | Python | **교실 도구 6종 + 캡처 + 알림 (Pure WinForms)**: ① `VisualTimerForm`(원형 파이 타이머·스톱워치·TV 크게), ② `TimetableDdayForm`(NEIS 월~금 병렬 조회 + 학사일정 D-Day + 이지에듀 진도·시수 3번째 탭) & `TvTimetableForm`(듀얼모니터 교실 TV 바탕화면 실시간 시간표 위젯), ③ `SnippetsForm`(상용구 클립보드 + K-에듀파인 공문서 기본 서식 5종 & 생성기), ④ `RandomPickerForm`(우리 반 학생 뽑기 · 노션 명부 불러오기 · 룰렛 · TV 크게), ⑤ `SeatScoreboardForm`(자리 바꾸기: 고정/빈자리/랜덤배치/이미지복사/TV크게 + 모둠 점수판: 2~8모둠/자동배정/TV크게), ⑥ `NoticeGeneratorForm`(알림장 원클릭 생성기: 시간표+학사일정+준비물 칩 → 복사/QR/TV크게), `ScreenCaptureOverlay`(영역 드래그 캡처 → `Panseo.exe --image` 즉시 전송), `ClassBellToastForm`(다음 교시/쉬는시간/점심시간 비활성 은은한 페이드 토스트 알림) |
 | `ezedu_sync.py` | Python | **이지에듀 & 투게더 연동 (외부 패키지 0개)**: 구글/투게더 `.ics` 파서 + 순수 파이썬 `.hwp`(HWP 5.0 OLE2)·`.hwpx`(OWPML ZIP)·`.xlsx`·`.csv` 표 추출기 (연간시간표·진도표·시수표 자동 인식) |
 | `sticky_memo.py` | Python | **바탕화면 메모 Pro**: 포스트잇 창(체크리스트, 제목줄 접기, `Ctrl+휠` 글자크기, 알람, 노션/캘린더 1클릭 전송, `Ctrl+V` 이미지 붙여넣기, 투명도/잠금, 벡터 압정, `Ctrl+Alt+M` 단축키), `MemoHomeForm`, 수업 모드 임시 숨김/복원 |
 | `auto_updater.py` | Python | **하이브리드 자동 업데이터**: GitHub Releases(`ydh030346-sketch/ssamdesk`) + 로컬 공유 드라이브 폴더 동시 지원, PE 버전(`FileVersionInfo`) 및 태그 비교, 실시간 다운로드 진행률 바, `/SILENT` 무인 덮어설치 및 자동 재실행 |
 | `notion_client.py` / `smart_organizer.py` | Python | 노션 API 연동, 교무수첩 DB 6종 자동 검색·생성 |
-| `qrmaker_tool.py` | Python | `--qrmaker` 서브모드로 0.1초 즉시 실행되는 QR코드 생성기 |
+| `qrmaker_tool.py` | Python | `--qrmaker` 서브모드로 0.1초 즉시 실행되는 QR코드 생성기 (`--text-file <path>`로 알림장 등 여러 줄 텍스트 미리 채우기 지원) |
 | `schedule.py` | Python | 쪽지/메모 텍스트에서 날짜·일정 자동 추출 |
 | `kakao_ui.html` | HTML/CSS/JS | 노션 감성 디지털 교무수첩 UI |
 | `setup_wizard.html` | HTML/CSS/JS | 첫 실행 & 상시 맞춤 설정 마법사 (구글 로그인 · 노션 연동/제외 · 학교 급식 검색 · 버튼 선택 · GitHub/공유폴더 자동 업데이트) |
-| `tools/Panseo.cs` → `tools/Panseo.exe` | C# (.NET 4.x) | 교실 칠판 판서 프로그램 (글자 서식 + 그림 파일 넣기 / `Ctrl+V` 이미지 붙여넣기 / 드래그 앤 드롭 / 크기 선택) |
-| `icons/*.png`, `icons/ssaem_desk.ico` | 이미지 | 256×256 슈퍼샘플링 아이콘 (`calendar`, `keep`, `tasks`, `morning`, `meal`, `quicknote`, `memo`, `timer`, `timetable`, `picker`, `snippets`, `panseo`, `qr`, `ssaem_desk`) |
+| `tools/Panseo.cs` → `tools/Panseo.exe` | C# (.NET 4.x) | 교실 칠판 판서 프로그램 (글자 서식 + 그림 파일 넣기 / `Ctrl+V` 이미지 붙여넣기 / 드래그 앤 드롭 / 크기 선택 / `--image <path>` & `--board` CLI 인자 지원) |
+| `icons/*.png`, `icons/ssaem_desk.ico` | 이미지 | 256×256 슈퍼샘플링 아이콘 (`calendar`, `keep`, `tasks`, `morning`, `meal`, `quicknote`, `memo`, `timer`, `timetable`, `picker`, `seat`, `notice`, `snippets`, `panseo`, `capture`, `qr`, `ssaem_desk`) |
 | `build/build.ps1`, `build/setup.iss` | 빌드/설치 | PyInstaller 패키징 및 Inno Setup 6 단일 설치 파일(`쌤데스크_설치.exe`) 생성 |
 
 ---

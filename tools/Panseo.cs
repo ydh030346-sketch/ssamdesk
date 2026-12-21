@@ -17,17 +17,39 @@ namespace Panseo
         static extern bool SetProcessDPIAware();
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            string initImage = null;
+            bool autoBoard = false;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (args[i] == "--image" && i + 1 < args.Length)
+                    {
+                        initImage = args[i + 1];
+                        i++;
+                    }
+                    else if (args[i] == "--board")
+                    {
+                        autoBoard = true;
+                    }
+                }
+            }
 
             Settings s = Settings.Load();
             string rtf, id;
             bool full;
             using (InputForm f = new InputForm(null, null, s))
             {
+                if (!string.IsNullOrEmpty(initImage) && File.Exists(initImage))
+                {
+                    f.SetInitialImage(initImage, autoBoard);
+                }
                 if (f.ShowDialog() != DialogResult.OK) return;
                 rtf = f.ResultRtf;
                 id = f.ResultNoteId;
@@ -372,6 +394,15 @@ namespace Panseo
         public string ResultNoteId { get; private set; }
         public bool ResultFullscreen { get; private set; }
 
+        string pendingInitImage;
+        bool pendingAutoBoard;
+
+        public void SetInitialImage(string path, bool openBoardImmediately)
+        {
+            pendingInitImage = path;
+            pendingAutoBoard = openBoardImmediately;
+        }
+
         public InputForm(string storedRtf, string noteId, Settings settings)
         {
             s = settings;
@@ -646,6 +677,25 @@ namespace Panseo
             box.Focus();
             box.Select(box.TextLength, 0);
             UpdateToolbar();
+            if (!string.IsNullOrEmpty(pendingInitImage))
+            {
+                string path = pendingInitImage;
+                bool openBoard = pendingAutoBoard;
+                pendingInitImage = null;
+                pendingAutoBoard = false;
+                BeginInvoke(new Action(delegate
+                {
+                    if (File.Exists(path))
+                    {
+                        InsertImageFile(path);
+                        box.Select(box.TextLength, 0);
+                        if (openBoard)
+                        {
+                            Submit(false);
+                        }
+                    }
+                }));
+            }
         }
 
         protected override void OnKeyDown(KeyEventArgs e)

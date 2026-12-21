@@ -219,7 +219,22 @@ class App:
 
     # --- 입력 ---------------------------------------------------------
     def prefill(self):
-        """클립보드에 링크가 있으면 미리 넣어 준다 — 붙여넣기 한 번을 아낀다."""
+        """명령줄(--text-file) 또는 클립보드 링크를 미리 넣어 준다."""
+        init_text = None
+        if "--text-file" in sys.argv:
+            try:
+                idx = sys.argv.index("--text-file")
+                if idx + 1 < len(sys.argv) and os.path.exists(sys.argv[idx + 1]):
+                    with open(sys.argv[idx + 1], "r", encoding="utf-8") as f:
+                        init_text = f.read().strip()
+            except Exception:
+                init_text = None
+        if init_text:
+            self.entry.insert(0, init_text.replace("\r\n", " ").replace("\n", " | "))
+            self.entry.select_range(0, "end")
+            self.render()
+            self.say("알림장 내용을 QR로 불러왔습니다. (줄바꿈은 ' | '로 변환)")
+            return
         try:
             text = self.root.clipboard_get().strip()
         except tk.TclError:

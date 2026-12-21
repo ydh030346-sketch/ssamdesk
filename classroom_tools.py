@@ -1209,11 +1209,11 @@ class TimetableDdayForm(WF.Form):
         bar.Controls.Add(self.btn_edit_times)
 
         self.chk_alert = WF.CheckBox()
-        self.chk_alert.Text = "3분 전 알림"
+        self.chk_alert.Text = "은은한 알림"
         self.chk_alert.Font = SD.Font("Malgun Gothic", 8.5)
         self.chk_alert.ForeColor = c_hex("#334155")
         self.chk_alert.AutoSize = True
-        self.chk_alert.Location = SD.Point(412, 8)
+        self.chk_alert.Location = SD.Point(406, 8)
         self.chk_alert.Checked = bool(tt_data.get("alert_3min", True))
         self.chk_alert.CheckedChanged += self._on_alert_toggle
         bar.Controls.Add(self.chk_alert)
@@ -3368,6 +3368,1214 @@ class RandomPickerForm(WF.Form):
 # ═══════════════════════════════════════════════════════════════════════════════
 # 통합 관리자 (ClassroomToolsManager)
 # ═══════════════════════════════════════════════════════════════════════════════
+# 5. 화면 캡처 → 판서 바로 보내기 (ScreenCaptureOverlay)
+# ═══════════════════════════════════════════════════════════════════════════════
+def launch_panseo_with_image(image_path, open_board=False):
+    """Panseo.exe를 캡처 이미지와 함께 실행합니다."""
+    import subprocess
+    exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "Panseo.exe")
+    if getattr(__import__("sys"), "frozen", False):
+        base = getattr(__import__("sys"), "_MEIPASS", os.path.dirname(__import__("sys").executable))
+        cand = os.path.join(base, "tools", "Panseo.exe")
+        if os.path.exists(cand):
+            exe = cand
+    if not os.path.exists(exe):
+        return False
+    args = [exe, "--image", image_path]
+    if open_board:
+        args.append("--board")
+    subprocess.Popen(args, cwd=os.path.dirname(exe))
+    return True
+
+
+class ScreenCaptureOverlay(WF.Form):
+    """전체 가상 화면(듀얼 모니터 포함)에서 영역을 드래그 캡처해 Panseo 판서로 즉시 전송합니다."""
+
+    def __init__(self, on_captured=None):
+        self.on_captured = on_captured
+        self._dragging = False
+        self._start = SD.Point(0, 0)
+        self._cur = SD.Point(0, 0)
+        self._sel = SD.Rectangle(0, 0, 0, 0)
+
+        vs = WF.SystemInformation.VirtualScreen
+        self._vs = vs
+        bmp = SD.Bitmap(vs.Width, vs.Height, SD.Imaging.PixelFormat.Format32bppArgb)
+        g = SD.Graphics.FromImage(bmp)
+        g.CopyFromScreen(vs.Left, vs.Top, 0, 0, vs.Size)
+        g.Dispose()
+        self._screen_bmp = bmp
+
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.StartPosition = WF.FormStartPosition.Manual
+        self.Location = SD.Point(vs.Left, vs.Top)
+        self.Size = SD.Size(vs.Width, vs.Height)
+        self.TopMost = True
+        self.ShowInTaskbar = False
+        self.KeyPreview = True
+        self.DoubleBuffered = True
+        self.Cursor = WF.Cursors.Cross
+        self.Text = "화면 캡처 - 판서"
+
+        self.Paint += self._on_paint
+        self.MouseDown += self._on_mouse_down
+        self.MouseMove += self._on_mouse_move
+        self.MouseUp += self._on_mouse_up
+        self.KeyDown += self._on_key_down
+        self.FormClosed += self._on_closed
+
+    def _on_closed(self, s, e):
+        try:
+            if self._screen_bmp is not None:
+                self._screen_bmp.Dispose()
+                self._screen_bmp = None
+        except Exception:
+            pass
+
+    def _on_key_down(self, s, e):
+        if e.KeyCode == WF.Keys.Escape:
+            self.Close()
+
+    def _on_mouse_down(self, s, e):
+        if e.Button == WF.MouseButtons.Right:
+            self.Close()
+            return
+        if e.Button == WF.MouseButtons.Left:
+            self._dragging = True
+            self._start = e.Location
+            self._cur = e.Location
+            self._sel = SD.Rectangle(e.X, e.Y, 0, 0)
+            self.Invalidate()
+
+    def _on_mouse_move(self, s, e):
+        if self._dragging:
+            self._cur = e.Location
+            x = min(self._start.X, self._cur.X)
+            y = min(self._start.Y, self._cur.Y)
+            w = abs(self._cur.X - self._start.X)
+            h = abs(self._cur.Y - self._start.Y)
+            self._sel = SD.Rectangle(x, y, w, h)
+            self.Invalidate()
+
+    def _on_mouse_up(self, s, e):
+        if not self._dragging or e.Button != WF.MouseButtons.Left:
+            return
+        self._dragging = False
+        sel = self._sel
+        if sel.Width < 12 or sel.Height < 12:
+            self.Close()
+            return
+        try:
+            crop = SD.Bitmap(sel.Width, sel.Height, SD.Imaging.PixelFormat.Format32bppArgb)
+            gc = SD.Graphics.FromImage(crop)
+            gc.DrawImage(
+                self._screen_bmp,
+                SD.Rectangle(0, 0, sel.Width, sel.Height),
+                sel,
+                SD.GraphicsUnit.Pixel,
+            )
+            gc.Dispose()
+            import tempfile
+            out_dir = os.path.join(tempfile.gettempdir(), "ssaemdesk_captures")
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, f"cap_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.png")
+            crop.Save(out_path, SD.Imaging.ImageFormat.Png)
+            try:
+                WF.Clipboard.SetImage(crop)
+            except Exception:
+                pass
+            crop.Dispose()
+            self.Hide()
+            if self.on_captured:
+                self.on_captured(out_path)
+            else:
+                launch_panseo_with_image(out_path, open_board=False)
+        except Exception:
+            pass
+        finally:
+            self.Close()
+
+    def _on_paint(self, s, e):
+        g = e.Graphics
+        g.DrawImage(self._screen_bmp, 0, 0)
+        dim = SD.SolidBrush(SD.Color.FromArgb(105, 15, 23, 42))
+        if self._dragging and self._sel.Width > 0 and self._sel.Height > 0:
+            r = self._sel
+            g.FillRectangle(dim, 0, 0, self.Width, r.Top)
+            g.FillRectangle(dim, 0, r.Bottom, self.Width, self.Height - r.Bottom)
+            g.FillRectangle(dim, 0, r.Top, r.Left, r.Height)
+            g.FillRectangle(dim, r.Right, r.Top, self.Width - r.Right, r.Height)
+            pen = SD.Pen(c_hex("#38BDF8"), 2)
+            g.DrawRectangle(pen, r.X, r.Y, r.Width - 1, r.Height - 1)
+            pen.Dispose()
+            badge = f"{r.Width} x {r.Height} px"
+            fnt = SD.Font("Malgun Gothic", 9.0, SD.FontStyle.Bold)
+            sz = g.MeasureString(badge, fnt)
+            bx = r.X
+            by = r.Y - int(sz.Height) - 10
+            if by < 4:
+                by = r.Bottom + 6
+            bg = SD.SolidBrush(c_hex("#0F172A", 220))
+            fg = SD.SolidBrush(SD.Color.White)
+            g.FillRectangle(bg, bx, by, int(sz.Width) + 12, int(sz.Height) + 4)
+            g.DrawString(badge, fnt, fg, float(bx + 6), float(by + 2))
+            bg.Dispose()
+            fg.Dispose()
+            fnt.Dispose()
+        else:
+            g.FillRectangle(dim, 0, 0, self.Width, self.Height)
+        dim.Dispose()
+
+        # 상단 안내 배지 (주 모니터 중앙)
+        try:
+            wa = WF.Screen.PrimaryScreen.WorkingArea
+            cx = wa.Left - self._vs.Left + wa.Width // 2
+            cy = wa.Top - self._vs.Top + 26
+        except Exception:
+            cx, cy = self.Width // 2, 26
+        hint = "드래그하여 영역을 선택하면 판서로 바로 전송됩니다   (Esc / 우클릭: 취소)"
+        hf = SD.Font("Malgun Gothic", 10.0, SD.FontStyle.Bold)
+        hsz = g.MeasureString(hint, hf)
+        hw, hh = int(hsz.Width) + 28, int(hsz.Height) + 14
+        hx, hy = cx - hw // 2, cy
+        hbg = SD.SolidBrush(c_hex("#0F172A", 225))
+        hbd = SD.Pen(c_hex("#38BDF8"), 1.5)
+        hfg = SD.SolidBrush(SD.Color.White)
+        g.FillRectangle(hbg, hx, hy, hw, hh)
+        g.DrawRectangle(hbd, hx, hy, hw - 1, hh - 1)
+        g.DrawString(hint, hf, hfg, float(hx + 14), float(hy + 7))
+        hbg.Dispose()
+        hbd.Dispose()
+        hfg.Dispose()
+        hf.Dispose()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 6. 다음 교시 · 쉬는시간 은은한 토스트 알림 (ClassBellToastForm)
+# ═══════════════════════════════════════════════════════════════════════════════
+SW_SHOWNOACTIVATE = 4
+
+
+class ClassBellToastForm(WF.Form):
+    """포커스를 빼앗지 않고 우하단에 은은하게 페이드 인/아웃되는 수업/쉬는시간 알림 카드."""
+
+    def __init__(self):
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.ShowInTaskbar = False
+        self.TopMost = True
+        self.StartPosition = WF.FormStartPosition.Manual
+        self.Size = SD.Size(308, 76)
+        self.BackColor = c_hex("#FFFFFF")
+        self.DoubleBuffered = True
+        self.Opacity = 0.0
+        self.Cursor = WF.Cursors.Hand
+
+        self._title = ""
+        self._body = ""
+        self._accent = "#10B981"
+        self._phase = "idle"
+        self._tick_count = 0
+
+        self.Paint += self._on_paint
+        self.Click += lambda s, e: self._start_fade_out()
+
+        self._timer = WF.Timer()
+        self._timer.Interval = 40
+        self._timer.Tick += self._on_tick
+
+    def show_toast(self, title, body, accent="#10B981", hold_ms=6500):
+        self._title = title
+        self._body = body
+        self._accent = accent
+        self._hold_ticks = max(25, int(hold_ms / 40))
+        self._phase = "in"
+        self._tick_count = 0
+        try:
+            wa = WF.Screen.PrimaryScreen.WorkingArea
+            self.Location = SD.Point(wa.Right - self.Width - 18, wa.Bottom - self.Height - 18)
+        except Exception:
+            pass
+        if not self.Visible:
+            self.Opacity = 0.0
+            self.Show()
+            apply_rounded_corners(self.Handle)
+        try:
+            user32.ShowWindow(ctypes.c_void_p(int(self.Handle)), SW_SHOWNOACTIVATE)
+        except Exception:
+            pass
+        self.Invalidate()
+        self.Update()
+        self._timer.Start()
+
+    def _start_fade_out(self):
+        if self._phase != "out":
+            self._phase = "out"
+            self._tick_count = 0
+            self._timer.Start()
+
+    def _on_tick(self, s, e):
+        if self._phase == "in":
+            op = min(0.95, self.Opacity + 0.12)
+            self.Opacity = op
+            if op >= 0.95:
+                self._phase = "hold"
+                self._tick_count = 0
+        elif self._phase == "hold":
+            self._tick_count += 1
+            if self._tick_count >= self._hold_ticks:
+                self._phase = "out"
+        elif self._phase == "out":
+            op = max(0.0, self.Opacity - 0.08)
+            self.Opacity = op
+            if op <= 0.0:
+                self._timer.Stop()
+                self._phase = "idle"
+                self.Hide()
+
+    def _on_paint(self, s, e):
+        g = e.Graphics
+        g.SmoothingMode = SD2D.SmoothingMode.AntiAlias
+        g.TextRenderingHint = SD.Text.TextRenderingHint.ClearTypeGridFit
+        acc_br = SD.SolidBrush(c_hex(self._accent))
+        g.FillRectangle(acc_br, 0, 0, 6, self.Height)
+        acc_br.Dispose()
+        bd = SD.Pen(c_hex("#CBD5E1"), 1)
+        g.DrawRectangle(bd, 0, 0, self.Width - 1, self.Height - 1)
+        bd.Dispose()
+
+        tf = SD.Font("Malgun Gothic", 9.8, SD.FontStyle.Bold)
+        bf = SD.Font("Malgun Gothic", 8.8)
+        hf = SD.Font("Malgun Gothic", 7.3)
+        tbr = SD.SolidBrush(c_hex("#0F172A"))
+        bbr = SD.SolidBrush(c_hex("#475569"))
+        hbr = SD.SolidBrush(c_hex("#94A3B8"))
+        g.DrawString(self._title, tf, tbr, 18.0, 14.0)
+        g.DrawString(self._body, bf, bbr, 18.0, 39.0)
+        g.DrawString("클릭하여 닫기", hf, hbr, float(self.Width - 78), 10.0)
+        tbr.Dispose(); bbr.Dispose(); hbr.Dispose()
+        tf.Dispose(); bf.Dispose(); hf.Dispose()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 7. 자리 바꾸기 & 모둠 점수판 (SeatScoreboardForm + TV 창 2종)
+# ═══════════════════════════════════════════════════════════════════════════════
+GROUP_COLORS = [
+    ("#2563EB", "#EFF6FF"),
+    ("#059669", "#ECFDF5"),
+    ("#D97706", "#FFFBEB"),
+    ("#DC2626", "#FEF2F2"),
+    ("#7C3AED", "#F5F3FF"),
+    ("#0891B2", "#ECFEFF"),
+    ("#DB2777", "#FDF2F8"),
+    ("#4F46E5", "#EEF2FF"),
+]
+
+
+def _draw_seat_grid(g, rect, rows, cols, assignments, locked, empty_seats, board_top=True, font_scale=1.0):
+    g.SmoothingMode = SD2D.SmoothingMode.AntiAlias
+    g.TextRenderingHint = SD.Text.TextRenderingHint.ClearTypeGridFit
+    pad = max(8, int(12 * font_scale))
+    board_h = max(28, int(34 * font_scale))
+    bw = int(rect.Width * 0.42)
+    bx = rect.Left + (rect.Width - bw) // 2
+    by = rect.Top + pad if board_top else rect.Bottom - pad - board_h
+
+    b_br = SD.SolidBrush(c_hex("#1E293B"))
+    b_fg = SD.SolidBrush(SD.Color.White)
+    bf = SD.Font("Malgun Gothic", 9.5 * font_scale, SD.FontStyle.Bold)
+    sf = SD.StringFormat()
+    sf.Alignment = SD.StringAlignment.Center
+    sf.LineAlignment = SD.StringAlignment.Center
+    g.FillRectangle(b_br, bx, by, bw, board_h)
+    g.DrawString("칠  판", bf, b_fg, SD.RectangleF(float(bx), float(by), float(bw), float(board_h)), sf)
+    b_br.Dispose(); b_fg.Dispose(); bf.Dispose()
+
+    top = (by + board_h + pad) if board_top else (rect.Top + pad)
+    avail_h = rect.Height - board_h - pad * 3
+    avail_w = rect.Width - pad * 2
+    gap = max(6, int(8 * font_scale))
+    cw = max(32, (avail_w - gap * (cols - 1)) // max(1, cols))
+    ch = max(28, (avail_h - gap * (rows - 1)) // max(1, rows))
+
+    cell_rects = {}
+    nf = SD.Font("Malgun Gothic", max(8.0, min(20.0, ch * 0.27)), SD.FontStyle.Bold)
+    tag_f = SD.Font("Malgun Gothic", max(6.8, 7.2 * font_scale))
+
+    for r in range(rows):
+        for c in range(cols):
+            key = f"{r},{c}"
+            x = rect.Left + pad + c * (cw + gap)
+            y = top + r * (ch + gap)
+            cr = SD.Rectangle(x, y, cw, ch)
+            cell_rects[key] = cr
+            is_empty = key in empty_seats
+            is_locked = key in locked
+            name = assignments.get(key, "")
+
+            if is_empty:
+                bg = SD.SolidBrush(c_hex("#F1F5F9"))
+                pen = SD.Pen(c_hex("#CBD5E1"), 1)
+                pen.DashStyle = SD2D.DashStyle.Dash
+                fg = SD.SolidBrush(c_hex("#94A3B8"))
+            elif is_locked:
+                bg = SD.SolidBrush(c_hex("#FEF3C7"))
+                pen = SD.Pen(c_hex("#D97706"), 2)
+                fg = SD.SolidBrush(c_hex("#92400E"))
+            elif name:
+                bg = SD.SolidBrush(c_hex("#FFFFFF"))
+                pen = SD.Pen(c_hex("#93C5FD"), 1.5)
+                fg = SD.SolidBrush(c_hex("#0F172A"))
+            else:
+                bg = SD.SolidBrush(c_hex("#F8FAFC"))
+                pen = SD.Pen(c_hex("#E2E8F0"), 1)
+                fg = SD.SolidBrush(c_hex("#94A3B8"))
+
+            g.FillRectangle(bg, cr)
+            g.DrawRectangle(pen, x, y, cw - 1, ch - 1)
+            label = "빈자리" if is_empty else (name if name else "-")
+            g.DrawString(label, nf, fg, SD.RectangleF(float(x + 2), float(y + 2), float(cw - 4), float(ch - 4)), sf)
+            if is_locked and not is_empty:
+                lbr = SD.SolidBrush(c_hex("#B45309"))
+                g.DrawString("고정", tag_f, lbr, float(x + 4), float(y + 2))
+                lbr.Dispose()
+            bg.Dispose(); pen.Dispose(); fg.Dispose()
+
+    nf.Dispose(); tag_f.Dispose(); sf.Dispose()
+    return cell_rects
+
+
+class TvSeatForm(WF.Form):
+    def __init__(self, manager):
+        self.manager = manager
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.StartPosition = WF.FormStartPosition.Manual
+        self.BackColor = c_hex("#F8FAFC")
+        self.DoubleBuffered = True
+        self.TopMost = True
+        self.Text = "우리 반 자리 배치 (TV)"
+        self.Paint += self._on_paint
+        self.KeyDown += lambda s, e: self.Hide() if e.KeyCode == WF.Keys.Escape else None
+        self.DoubleClick += lambda s, e: self.Hide()
+        btn_close = make_flat_button("닫기", "#334155", "#FFFFFF", (58, 28), 8.5, True)
+        btn_close.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_close.Click += lambda s, e: self.Hide()
+        self.btn_close = btn_close
+        self.Controls.Add(btn_close)
+
+    def place_on_tv(self):
+        scr = pick_tv_screen()
+        wa = scr.WorkingArea
+        self.Location = SD.Point(wa.Left, wa.Top)
+        self.Size = SD.Size(wa.Width, wa.Height)
+        self.btn_close.Location = SD.Point(wa.Width - 74, 14)
+        self.Invalidate()
+
+    def _on_paint(self, s, e):
+        g = e.Graphics
+        st = self.manager.data.get("seats", {})
+        hdr = SD.Font("Malgun Gothic", 18.0, SD.FontStyle.Bold)
+        hbr = SD.SolidBrush(c_hex("#0F172A"))
+        g.DrawString("우리 반 자리 배치", hdr, hbr, 24.0, 14.0)
+        hdr.Dispose(); hbr.Dispose()
+        area = SD.Rectangle(24, 58, self.Width - 48, self.Height - 78)
+        _draw_seat_grid(
+            g, area,
+            int(st.get("rows", 4)), int(st.get("cols", 5)),
+            st.get("assignments") or {},
+            set(st.get("locked") or []),
+            set(st.get("empty") or []),
+            bool(st.get("board_top", True)),
+            font_scale=1.35,
+        )
+
+
+class TvScoreboardForm(WF.Form):
+    def __init__(self, manager):
+        self.manager = manager
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.StartPosition = WF.FormStartPosition.Manual
+        self.BackColor = c_hex("#0F172A")
+        self.DoubleBuffered = True
+        self.TopMost = True
+        self.Text = "모둠 점수판 (TV)"
+        self.Paint += self._on_paint
+        self.KeyDown += lambda s, e: self.Hide() if e.KeyCode == WF.Keys.Escape else None
+        self.DoubleClick += lambda s, e: self.Hide()
+        btn_close = make_flat_button("닫기", "#334155", "#FFFFFF", (58, 28), 8.5, True)
+        btn_close.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_close.Click += lambda s, e: self.Hide()
+        self.btn_close = btn_close
+        self.Controls.Add(btn_close)
+
+    def place_on_tv(self):
+        scr = pick_tv_screen()
+        wa = scr.WorkingArea
+        self.Location = SD.Point(wa.Left, wa.Top)
+        self.Size = SD.Size(wa.Width, wa.Height)
+        self.btn_close.Location = SD.Point(wa.Width - 74, 14)
+        self.Invalidate()
+
+    def _on_paint(self, s, e):
+        g = e.Graphics
+        g.SmoothingMode = SD2D.SmoothingMode.AntiAlias
+        g.TextRenderingHint = SD.Text.TextRenderingHint.ClearTypeGridFit
+        groups = self.manager.data.get("scoreboard", {}).get("groups") or []
+        hdr = SD.Font("Malgun Gothic", 22.0, SD.FontStyle.Bold)
+        hbr = SD.SolidBrush(SD.Color.White)
+        g.DrawString("모둠 점수판", hdr, hbr, 32.0, 20.0)
+        hdr.Dispose(); hbr.Dispose()
+        if not groups:
+            return
+        max_sc = max([max(1, int(gr.get("score", 0))) for gr in groups] + [10])
+        n = len(groups)
+        cols = min(4, n)
+        rows = (n + cols - 1) // cols
+        pad, gap = 32, 20
+        top = 86
+        cw = (self.Width - pad * 2 - gap * (cols - 1)) // cols
+        ch = (self.Height - top - pad - gap * (rows - 1)) // rows
+        sf = SD.StringFormat()
+        sf.Alignment = SD.StringAlignment.Center
+        sf.LineAlignment = SD.StringAlignment.Center
+        nf = SD.Font("Malgun Gothic", 18.0, SD.FontStyle.Bold)
+        sc_f = SD.Font("Malgun Gothic", max(32.0, min(72.0, ch * 0.36)), SD.FontStyle.Bold)
+        mf = SD.Font("Malgun Gothic", 11.0)
+        for i, gr in enumerate(groups):
+            r, c = divmod(i, cols)
+            x = pad + c * (cw + gap)
+            y = top + r * (ch + gap)
+            fg_hex, _ = GROUP_COLORS[i % len(GROUP_COLORS)]
+            bg_br = SD.SolidBrush(c_hex("#1E293B"))
+            bd = SD.Pen(c_hex(fg_hex), 3)
+            g.FillRectangle(bg_br, x, y, cw, ch)
+            g.DrawRectangle(bd, x, y, cw - 1, ch - 1)
+            bar_h = 10
+            bar_w = int((cw - 40) * max(0.0, min(1.0, int(gr.get("score", 0)) / float(max_sc))))
+            tbar = SD.SolidBrush(c_hex("#334155"))
+            fbar = SD.SolidBrush(c_hex(fg_hex))
+            g.FillRectangle(tbar, x + 20, y + ch - 28, cw - 40, bar_h)
+            if bar_w > 0:
+                g.FillRectangle(fbar, x + 20, y + ch - 28, bar_w, bar_h)
+            nbr = SD.SolidBrush(c_hex(fg_hex))
+            wbr = SD.SolidBrush(SD.Color.White)
+            mbr = SD.SolidBrush(c_hex("#CBD5E1"))
+            g.DrawString(gr.get("name", f"{i+1}모둠"), nf, nbr, SD.RectangleF(float(x), float(y + 12), float(cw), 38.0), sf)
+            g.DrawString(str(int(gr.get("score", 0))), sc_f, wbr, SD.RectangleF(float(x), float(y + 46), float(cw), float(ch - 104)), sf)
+            mem_txt = ", ".join(gr.get("members") or [])
+            if mem_txt:
+                g.DrawString(mem_txt, mf, mbr, SD.RectangleF(float(x + 12), float(y + ch - 58), float(cw - 24), 26.0), sf)
+            bg_br.Dispose(); bd.Dispose(); tbar.Dispose(); fbar.Dispose()
+            nbr.Dispose(); wbr.Dispose(); mbr.Dispose()
+        nf.Dispose(); sc_f.Dispose(); mf.Dispose(); sf.Dispose()
+
+
+class SeatScoreboardForm(WF.Form):
+    """자리 바꾸기 & 모둠 점수판 통합 WinForms 창."""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self._cell_rects = {}
+        self._mode = "seats"
+
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.StartPosition = WF.FormStartPosition.CenterScreen
+        self.Size = SD.Size(700, 520)
+        self.BackColor = c_hex("#FFFFFF")
+        self.DoubleBuffered = True
+        self.TopMost = True
+        self.Text = "자리 바꾸기 · 모둠 점수판"
+
+        # 상단 헤더
+        hdr = WF.Panel()
+        hdr.Dock = WF.DockStyle.Top
+        hdr.Size = SD.Size(698, 42)
+        hdr.BackColor = c_hex("#2563EB")
+        lbl = WF.Label()
+        lbl.Text = "자리 바꾸기 · 모둠 점수판"
+        lbl.Font = SD.Font("Malgun Gothic", 10.5, SD.FontStyle.Bold)
+        lbl.ForeColor = SD.Color.White
+        lbl.AutoSize = True
+        lbl.Location = SD.Point(14, 11)
+        hdr.Controls.Add(lbl)
+
+        self.btn_tab_seats = make_flat_button("자리 바꾸기", "#FFFFFF", "#1D4ED8", (88, 26), 8.6, True)
+        self.btn_tab_seats.Location = SD.Point(220, 8)
+        self.btn_tab_seats.Click += lambda s, e: self._switch_tab("seats")
+        hdr.Controls.Add(self.btn_tab_seats)
+
+        self.btn_tab_score = make_flat_button("모둠 점수판", "#1D4ED8", "#DBEAFE", (88, 26), 8.6, True)
+        self.btn_tab_score.Location = SD.Point(314, 8)
+        self.btn_tab_score.Click += lambda s, e: self._switch_tab("score")
+        hdr.Controls.Add(self.btn_tab_score)
+
+        btn_x = make_flat_button("닫기", "#1E40AF", "#FFFFFF", (52, 26), 8.5, True)
+        btn_x.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_x.Location = SD.Point(hdr.Width - 62, 8)
+        btn_x.Click += lambda s, e: self.Hide()
+        hdr.Controls.Add(btn_x)
+        attach_magnetic_drag(self, [hdr, lbl])
+        self.Controls.Add(hdr)
+
+        # 자리 바꾸기 패널
+        self.pnl_seats = WF.Panel()
+        self.pnl_seats.Dock = WF.DockStyle.Fill
+        self.pnl_seats.BackColor = c_hex("#F8FAFC")
+
+        sbar = WF.Panel()
+        sbar.Dock = WF.DockStyle.Top
+        sbar.Size = SD.Size(698, 42)
+        sbar.BackColor = c_hex("#FFFFFF")
+
+        l_r = WF.Label(); l_r.Text = "행:"; l_r.AutoSize = True; l_r.Location = SD.Point(10, 12); l_r.Font = SD.Font("Malgun Gothic", 8.8)
+        sbar.Controls.Add(l_r)
+        self.cmb_rows = WF.ComboBox(); self.cmb_rows.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_rows.Location = SD.Point(34, 8); self.cmb_rows.Size = SD.Size(44, 24)
+        for v in range(3, 8): self.cmb_rows.Items.Add(str(v))
+        self.cmb_rows.SelectedIndexChanged += self._on_grid_dim_change
+        sbar.Controls.Add(self.cmb_rows)
+
+        l_c = WF.Label(); l_c.Text = "열:"; l_c.AutoSize = True; l_c.Location = SD.Point(84, 12); l_c.Font = SD.Font("Malgun Gothic", 8.8)
+        sbar.Controls.Add(l_c)
+        self.cmb_cols = WF.ComboBox(); self.cmb_cols.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_cols.Location = SD.Point(108, 8); self.cmb_cols.Size = SD.Size(44, 24)
+        for v in range(3, 8): self.cmb_cols.Items.Add(str(v))
+        self.cmb_cols.SelectedIndexChanged += self._on_grid_dim_change
+        sbar.Controls.Add(self.cmb_cols)
+
+        self.btn_board_pos = make_flat_button("칠판: 위", "#F1F5F9", "#334155", (74, 28), 8.5, False, "#CBD5E1")
+        self.btn_board_pos.Location = SD.Point(160, 7)
+        self.btn_board_pos.Click += self._on_toggle_board_pos
+        sbar.Controls.Add(self.btn_board_pos)
+
+        btn_shuffle = make_flat_button("랜덤 배치", "#2563EB", "#FFFFFF", (84, 28), 8.8, True)
+        btn_shuffle.Location = SD.Point(242, 7)
+        btn_shuffle.Click += self._on_shuffle_seats
+        sbar.Controls.Add(btn_shuffle)
+
+        btn_copy_img = make_flat_button("이미지 복사", "#0EA5E9", "#FFFFFF", (86, 28), 8.5, True)
+        btn_copy_img.Location = SD.Point(332, 7)
+        btn_copy_img.Click += self._on_copy_seat_image
+        sbar.Controls.Add(btn_copy_img)
+
+        btn_tv_seat = make_flat_button("TV 크게", "#0F172A", "#FFFFFF", (70, 28), 8.5, True)
+        btn_tv_seat.Location = SD.Point(424, 7)
+        btn_tv_seat.Click += lambda s, e: self.manager.toggle_tv_seat()
+        sbar.Controls.Add(btn_tv_seat)
+
+        self.lbl_seat_hint = WF.Label()
+        self.lbl_seat_hint.Text = "칸 클릭: 고정 / 빈자리 / 해제"
+        self.lbl_seat_hint.Font = SD.Font("Malgun Gothic", 7.8)
+        self.lbl_seat_hint.ForeColor = c_hex("#64748B")
+        self.lbl_seat_hint.TextAlign = SD.ContentAlignment.MiddleRight
+        self.lbl_seat_hint.Location = SD.Point(500, 11)
+        self.lbl_seat_hint.Size = SD.Size(188, 20)
+        sbar.Controls.Add(self.lbl_seat_hint)
+        self.pnl_seats.Controls.Add(sbar)
+
+        self.seat_canvas = DoubleBufferedPanel()
+        self.seat_canvas.Dock = WF.DockStyle.Fill
+        self.seat_canvas.BackColor = c_hex("#F8FAFC")
+        self.seat_canvas.Paint += self._on_seat_paint
+        self.seat_canvas.MouseDown += self._on_seat_click
+        self.pnl_seats.Controls.Add(self.seat_canvas)
+        self.seat_canvas.BringToFront()
+
+        # 모둠 점수판 패널
+        self.pnl_score = WF.Panel()
+        self.pnl_score.Dock = WF.DockStyle.Fill
+        self.pnl_score.BackColor = c_hex("#F8FAFC")
+        self.pnl_score.Visible = False
+
+        gbar = WF.Panel()
+        gbar.Dock = WF.DockStyle.Top
+        gbar.Size = SD.Size(698, 42)
+        gbar.BackColor = c_hex("#FFFFFF")
+        lg = WF.Label(); lg.Text = "모둠 수:"; lg.AutoSize = True; lg.Location = SD.Point(12, 12); lg.Font = SD.Font("Malgun Gothic", 8.8)
+        gbar.Controls.Add(lg)
+        self.cmb_gcount = WF.ComboBox(); self.cmb_gcount.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_gcount.Location = SD.Point(68, 8); self.cmb_gcount.Size = SD.Size(56, 24)
+        for v in range(2, 9): self.cmb_gcount.Items.Add(f"{v}모둠")
+        self.cmb_gcount.SelectedIndexChanged += self._on_group_count_change
+        gbar.Controls.Add(self.cmb_gcount)
+
+        btn_auto_grp = make_flat_button("명부 자동 배정", "#059669", "#FFFFFF", (102, 28), 8.6, True)
+        btn_auto_grp.Location = SD.Point(134, 7)
+        btn_auto_grp.Click += self._on_auto_assign_groups
+        gbar.Controls.Add(btn_auto_grp)
+
+        btn_reset_sc = make_flat_button("점수 초기화", "#FEF2F2", "#DC2626", (86, 28), 8.5, True, "#FECACA")
+        btn_reset_sc.Location = SD.Point(244, 7)
+        btn_reset_sc.Click += self._on_reset_scores
+        gbar.Controls.Add(btn_reset_sc)
+
+        btn_tv_sc = make_flat_button("TV 크게", "#0F172A", "#FFFFFF", (72, 28), 8.5, True)
+        btn_tv_sc.Location = SD.Point(338, 7)
+        btn_tv_sc.Click += lambda s, e: self.manager.toggle_tv_scoreboard()
+        gbar.Controls.Add(btn_tv_sc)
+        self.pnl_score.Controls.Add(gbar)
+
+        self.grp_flow = WF.FlowLayoutPanel()
+        self.grp_flow.Dock = WF.DockStyle.Fill
+        self.grp_flow.AutoScroll = True
+        self.grp_flow.Padding = WF.Padding(12, 12, 12, 12)
+        self.pnl_score.Controls.Add(self.grp_flow)
+        self.grp_flow.BringToFront()
+
+        self.Controls.Add(self.pnl_seats)
+        self.Controls.Add(self.pnl_score)
+        self.pnl_seats.BringToFront()
+        self.Paint += lambda s, e: e.Graphics.DrawRectangle(SD.Pen(c_hex("#93C5FD"), 1), 0, 0, self.Width - 1, self.Height - 1)
+        self.KeyDown += lambda s, e: self.Hide() if e.KeyCode == WF.Keys.Escape else None
+        self.Load += lambda s, e: apply_rounded_corners(self.Handle)
+        self.refresh_state()
+
+    def _sconf(self):
+        return self.manager.data.setdefault("seats", {"rows": 4, "cols": 5, "board_top": True, "assignments": {}, "locked": [], "empty": []})
+
+    def _gconf(self):
+        return self.manager.data.setdefault("scoreboard", {"groups": [
+            {"name": f"{i+1}모둠", "score": 0, "members": []} for i in range(4)
+        ]})
+
+    def _switch_tab(self, mode):
+        self._mode = mode
+        if mode == "seats":
+            self.pnl_seats.Visible = True
+            self.pnl_score.Visible = False
+            self.pnl_seats.BringToFront()
+            self.btn_tab_seats.BackColor = c_hex("#FFFFFF"); self.btn_tab_seats.ForeColor = c_hex("#1D4ED8")
+            self.btn_tab_score.BackColor = c_hex("#1D4ED8"); self.btn_tab_score.ForeColor = c_hex("#DBEAFE")
+        else:
+            self.pnl_seats.Visible = False
+            self.pnl_score.Visible = True
+            self.pnl_score.BringToFront()
+            self.btn_tab_score.BackColor = c_hex("#FFFFFF"); self.btn_tab_score.ForeColor = c_hex("#1D4ED8")
+            self.btn_tab_seats.BackColor = c_hex("#1D4ED8"); self.btn_tab_seats.ForeColor = c_hex("#DBEAFE")
+            self._rebuild_group_cards()
+
+    def refresh_state(self):
+        st = self._sconf()
+        r = max(3, min(7, int(st.get("rows", 4))))
+        c = max(3, min(7, int(st.get("cols", 5))))
+        self._suppress_dim = True
+        self.cmb_rows.SelectedIndex = r - 3
+        self.cmb_cols.SelectedIndex = c - 3
+        self.btn_board_pos.Text = "칠판: 위" if st.get("board_top", True) else "칠판: 아래"
+        groups = self._gconf().get("groups") or []
+        gc = max(2, min(8, len(groups) if groups else 4))
+        self.cmb_gcount.SelectedIndex = gc - 2
+        self._suppress_dim = False
+        self.seat_canvas.Invalidate()
+        if self._mode == "score":
+            self._rebuild_group_cards()
+
+    def _on_grid_dim_change(self, s, e):
+        if getattr(self, "_suppress_dim", False):
+            return
+        st = self._sconf()
+        st["rows"] = self.cmb_rows.SelectedIndex + 3
+        st["cols"] = self.cmb_cols.SelectedIndex + 3
+        self.manager.save()
+        self.seat_canvas.Invalidate()
+        self.manager.refresh_tv_seat_if_open()
+
+    def _on_toggle_board_pos(self, s, e):
+        st = self._sconf()
+        st["board_top"] = not bool(st.get("board_top", True))
+        self.btn_board_pos.Text = "칠판: 위" if st["board_top"] else "칠판: 아래"
+        self.manager.save()
+        self.seat_canvas.Invalidate()
+        self.manager.refresh_tv_seat_if_open()
+
+    def _on_shuffle_seats(self, s, e):
+        st = self._sconf()
+        rows, cols = int(st.get("rows", 4)), int(st.get("cols", 5))
+        locked = set(st.get("locked") or [])
+        empty = set(st.get("empty") or [])
+        assign = dict(st.get("assignments") or {})
+        students = list(self.manager.data.get("picker", {}).get("students") or [])
+        if not students:
+            WF.MessageBox.Show(self, "학생 명부가 비어 있습니다.\n'우리 반 학생 뽑기'에서 명부를 먼저 입력해 주세요.", "자리 바꾸기")
+            return
+        fixed_names = {assign.get(k) for k in locked if k not in empty and assign.get(k)}
+        pool = [nm for nm in students if nm not in fixed_names]
+        random.shuffle(pool)
+        new_assign = {}
+        pi = 0
+        for r in range(rows):
+            for c in range(cols):
+                k = f"{r},{c}"
+                if k in empty:
+                    continue
+                if k in locked and assign.get(k):
+                    new_assign[k] = assign[k]
+                elif pi < len(pool):
+                    new_assign[k] = pool[pi]
+                    pi += 1
+        st["assignments"] = new_assign
+        self.manager.save()
+        self.seat_canvas.Invalidate()
+        self.manager.refresh_tv_seat_if_open()
+        play_winner_fanfare_async()
+
+    def _on_copy_seat_image(self, s, e):
+        st = self._sconf()
+        bmp = SD.Bitmap(1200, 820)
+        g = SD.Graphics.FromImage(bmp)
+        g.Clear(c_hex("#F8FAFC"))
+        hdr = SD.Font("Malgun Gothic", 18.0, SD.FontStyle.Bold)
+        hbr = SD.SolidBrush(c_hex("#0F172A"))
+        g.DrawString(f"우리 반 자리 배치 ({datetime.date.today().strftime('%Y-%m-%d')})", hdr, hbr, 24.0, 14.0)
+        hdr.Dispose(); hbr.Dispose()
+        _draw_seat_grid(
+            g, SD.Rectangle(24, 58, 1152, 740),
+            int(st.get("rows", 4)), int(st.get("cols", 5)),
+            st.get("assignments") or {},
+            set(st.get("locked") or []),
+            set(st.get("empty") or []),
+            bool(st.get("board_top", True)),
+            font_scale=1.25,
+        )
+        g.Dispose()
+        try:
+            WF.Clipboard.SetImage(bmp)
+            self.lbl_seat_hint.Text = "이미지 복사 완료!"
+        except Exception:
+            self.lbl_seat_hint.Text = "복사 실패"
+        bmp.Dispose()
+
+    def _on_seat_paint(self, s, e):
+        st = self._sconf()
+        self._cell_rects = _draw_seat_grid(
+            e.Graphics,
+            SD.Rectangle(6, 6, self.seat_canvas.Width - 12, self.seat_canvas.Height - 12),
+            int(st.get("rows", 4)), int(st.get("cols", 5)),
+            st.get("assignments") or {},
+            set(st.get("locked") or []),
+            set(st.get("empty") or []),
+            bool(st.get("board_top", True)),
+            font_scale=1.0,
+        )
+
+    def _on_seat_click(self, s, e):
+        hit = None
+        for k, rect in self._cell_rects.items():
+            if rect.Contains(e.Location):
+                hit = k
+                break
+        if not hit:
+            return
+        st = self._sconf()
+        locked = set(st.get("locked") or [])
+        empty = set(st.get("empty") or [])
+        if hit in empty:
+            empty.discard(hit)
+        elif hit in locked:
+            locked.discard(hit)
+            empty.add(hit)
+            (st.get("assignments") or {}).pop(hit, None)
+        else:
+            locked.add(hit)
+        st["locked"] = sorted(locked)
+        st["empty"] = sorted(empty)
+        self.manager.save()
+        self.seat_canvas.Invalidate()
+        self.manager.refresh_tv_seat_if_open()
+
+    def _on_group_count_change(self, s, e):
+        if getattr(self, "_suppress_dim", False):
+            return
+        n = self.cmb_gcount.SelectedIndex + 2
+        gc = self._gconf()
+        groups = list(gc.get("groups") or [])
+        while len(groups) < n:
+            groups.append({"name": f"{len(groups)+1}모둠", "score": 0, "members": []})
+        groups = groups[:n]
+        gc["groups"] = groups
+        self.manager.save()
+        self._rebuild_group_cards()
+        self.manager.refresh_tv_scoreboard_if_open()
+
+    def _on_auto_assign_groups(self, s, e):
+        students = list(self.manager.data.get("picker", {}).get("students") or [])
+        if not students:
+            WF.MessageBox.Show(self, "학생 명부가 비어 있습니다.\n'우리 반 학생 뽑기'에서 명부를 먼저 입력해 주세요.", "모둠 점수판")
+            return
+        random.shuffle(students)
+        groups = self._gconf().get("groups") or []
+        for g in groups:
+            g["members"] = []
+        for idx, nm in enumerate(students):
+            groups[idx % len(groups)]["members"].append(nm)
+        self.manager.save()
+        self._rebuild_group_cards()
+        self.manager.refresh_tv_scoreboard_if_open()
+
+    def _on_reset_scores(self, s, e):
+        if WF.MessageBox.Show(self, "모든 모둠 점수를 0점으로 초기화할까요?", "점수 초기화", WF.MessageBoxButtons.YesNo) != WF.DialogResult.Yes:
+            return
+        for gr in (self._gconf().get("groups") or []):
+            gr["score"] = 0
+        self.manager.save()
+        self._rebuild_group_cards()
+        self.manager.refresh_tv_scoreboard_if_open()
+
+    def _add_score(self, idx, delta):
+        groups = self._gconf().get("groups") or []
+        if 0 <= idx < len(groups):
+            groups[idx]["score"] = int(groups[idx].get("score", 0)) + delta
+            if delta > 0:
+                play_roulette_tick_async()
+            self.manager.save()
+            self._rebuild_group_cards()
+            self.manager.refresh_tv_scoreboard_if_open()
+
+    def _rebuild_group_cards(self):
+        self.grp_flow.SuspendLayout()
+        self.grp_flow.Controls.Clear()
+        groups = self._gconf().get("groups") or []
+        for i, gr in enumerate(groups):
+            fg_hex, bg_hex = GROUP_COLORS[i % len(GROUP_COLORS)]
+            card = WF.Panel()
+            card.Size = SD.Size(156, 178)
+            card.Margin = WF.Padding(6, 6, 6, 6)
+            card.BackColor = c_hex(bg_hex)
+            def _make_paint(fc):
+                return lambda s, e: e.Graphics.DrawRectangle(SD.Pen(c_hex(fc), 2), 0, 0, s.Width - 1, s.Height - 1)
+            card.Paint += _make_paint(fg_hex)
+
+            lbl_n = WF.Label()
+            lbl_n.Text = gr.get("name", f"{i+1}모둠")
+            lbl_n.Font = SD.Font("Malgun Gothic", 10.5, SD.FontStyle.Bold)
+            lbl_n.ForeColor = c_hex(fg_hex)
+            lbl_n.TextAlign = SD.ContentAlignment.MiddleCenter
+            lbl_n.Location = SD.Point(6, 10)
+            lbl_n.Size = SD.Size(144, 24)
+            card.Controls.Add(lbl_n)
+
+            lbl_sc = WF.Label()
+            lbl_sc.Text = str(int(gr.get("score", 0)))
+            lbl_sc.Font = SD.Font("Malgun Gothic", 28.0, SD.FontStyle.Bold)
+            lbl_sc.ForeColor = c_hex("#0F172A")
+            lbl_sc.TextAlign = SD.ContentAlignment.MiddleCenter
+            lbl_sc.Location = SD.Point(6, 36)
+            lbl_sc.Size = SD.Size(144, 52)
+            card.Controls.Add(lbl_sc)
+
+            lbl_m = WF.Label()
+            mems = gr.get("members") or []
+            lbl_m.Text = ", ".join(mems) if mems else "(모둠원 미배정)"
+            lbl_m.Font = SD.Font("Malgun Gothic", 7.6)
+            lbl_m.ForeColor = c_hex("#64748B")
+            lbl_m.TextAlign = SD.ContentAlignment.TopCenter
+            lbl_m.Location = SD.Point(8, 92)
+            lbl_m.Size = SD.Size(140, 38)
+            card.Controls.Add(lbl_m)
+
+            b_m1 = make_flat_button("-1", "#F1F5F9", "#475569", (42, 30), 9.0, True, "#CBD5E1")
+            b_m1.Location = SD.Point(10, 136)
+            b_m1.Click += (lambda s, e, ix=i: self._add_score(ix, -1))
+            card.Controls.Add(b_m1)
+
+            b_p1 = make_flat_button("+1", fg_hex, "#FFFFFF", (44, 30), 9.0, True)
+            b_p1.Location = SD.Point(56, 136)
+            b_p1.Click += (lambda s, e, ix=i: self._add_score(ix, 1))
+            card.Controls.Add(b_p1)
+
+            b_p5 = make_flat_button("+5", "#0F172A", "#FFFFFF", (42, 30), 9.0, True)
+            b_p5.Location = SD.Point(104, 136)
+            b_p5.Click += (lambda s, e, ix=i: self._add_score(ix, 5))
+            card.Controls.Add(b_p5)
+
+            self.grp_flow.Controls.Add(card)
+        self.grp_flow.ResumeLayout()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 8. 알림장 원클릭 생성기 (NoticeGeneratorForm + TvNoticeForm)
+# ═══════════════════════════════════════════════════════════════════════════════
+DEFAULT_NOTICE_CHIPS = [
+    "실내화 챙기기", "체육복 착용", "물통 지참", "가정통신문 배부",
+    "독서록 제출", "우산 챙기기", "수행평가 안내", "학부모 확인서",
+]
+
+
+class TvNoticeForm(WF.Form):
+    def __init__(self):
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.StartPosition = WF.FormStartPosition.Manual
+        self.BackColor = c_hex("#14532D")
+        self.TopMost = True
+        self.Text = "오늘의 알림장 (TV)"
+
+        self.lbl_title = WF.Label()
+        self.lbl_title.Text = "오늘의 알림장"
+        self.lbl_title.Font = SD.Font("Malgun Gothic", 26.0, SD.FontStyle.Bold)
+        self.lbl_title.ForeColor = c_hex("#FEF08A")
+        self.lbl_title.AutoSize = True
+        self.lbl_title.Location = SD.Point(40, 28)
+        self.Controls.Add(self.lbl_title)
+
+        self.lbl_body = WF.Label()
+        self.lbl_body.Font = SD.Font("Malgun Gothic", 22.0, SD.FontStyle.Bold)
+        self.lbl_body.ForeColor = SD.Color.White
+        self.lbl_body.Location = SD.Point(44, 96)
+        self.Controls.Add(self.lbl_body)
+
+        btn_close = make_flat_button("닫기", "#166534", "#FFFFFF", (66, 30), 9.0, True)
+        btn_close.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_close.Click += lambda s, e: self.Hide()
+        self.btn_close = btn_close
+        self.Controls.Add(btn_close)
+        self.KeyDown += lambda s, e: self.Hide() if e.KeyCode == WF.Keys.Escape else None
+        self.DoubleClick += lambda s, e: self.Hide()
+
+    def show_notice(self, title, body):
+        scr = pick_tv_screen()
+        wa = scr.WorkingArea
+        self.Location = SD.Point(wa.Left, wa.Top)
+        self.Size = SD.Size(wa.Width, wa.Height)
+        self.lbl_title.Text = title
+        self.lbl_body.Text = body
+        self.lbl_body.Size = SD.Size(wa.Width - 88, wa.Height - 130)
+        self.btn_close.Location = SD.Point(wa.Width - 86, 26)
+        self.Show()
+        self.BringToFront()
+
+
+class NoticeGeneratorForm(WF.Form):
+    """NEIS 시간표 + 학사일정 D-Day + 준비물 상용구 칩을 결합한 알림장 원클릭 생성기."""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self._selected_chips = set()
+
+        self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        self.StartPosition = WF.FormStartPosition.CenterScreen
+        self.Size = SD.Size(600, 480)
+        self.BackColor = c_hex("#FFFFFF")
+        self.TopMost = True
+        self.Text = "알림장 원클릭 생성기"
+
+        hdr = WF.Panel()
+        hdr.Dock = WF.DockStyle.Top
+        hdr.Size = SD.Size(598, 42)
+        hdr.BackColor = c_hex("#0D9488")
+        lbl = WF.Label()
+        lbl.Text = "알림장 원클릭 생성기"
+        lbl.Font = SD.Font("Malgun Gothic", 10.5, SD.FontStyle.Bold)
+        lbl.ForeColor = SD.Color.White
+        lbl.AutoSize = True
+        lbl.Location = SD.Point(14, 11)
+        hdr.Controls.Add(lbl)
+        btn_x = make_flat_button("닫기", "#0F766E", "#FFFFFF", (52, 26), 8.5, True)
+        btn_x.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_x.Location = SD.Point(hdr.Width - 62, 8)
+        btn_x.Click += lambda s, e: self.Hide()
+        hdr.Controls.Add(btn_x)
+        attach_magnetic_drag(self, [hdr, lbl])
+        self.Controls.Add(hdr)
+
+        top_bar = WF.Panel()
+        top_bar.Dock = WF.DockStyle.Top
+        top_bar.Size = SD.Size(598, 44)
+        top_bar.BackColor = c_hex("#F8FAFC")
+
+        ld = WF.Label(); ld.Text = "대상 날짜:"; ld.AutoSize = True; ld.Location = SD.Point(12, 13); ld.Font = SD.Font("Malgun Gothic", 8.8)
+        top_bar.Controls.Add(ld)
+        self.dtp = WF.DateTimePicker()
+        self.dtp.Format = WF.DateTimePickerFormat.Short
+        self.dtp.Location = SD.Point(76, 10)
+        self.dtp.Size = SD.Size(112, 24)
+        tmr = datetime.date.today() + datetime.timedelta(days=1)
+        if tmr.weekday() == 5:
+            tmr += datetime.timedelta(days=2)
+        elif tmr.weekday() == 6:
+            tmr += datetime.timedelta(days=1)
+        from System import DateTime as SysDT
+        self.dtp.Value = SysDT(tmr.year, tmr.month, tmr.day)
+        top_bar.Controls.Add(self.dtp)
+
+        btn_auto = make_flat_button("자동 완성", "#0D9488", "#FFFFFF", (84, 28), 8.8, True)
+        btn_auto.Location = SD.Point(198, 8)
+        btn_auto.Click += lambda s, e: self.generate_notice()
+        top_bar.Controls.Add(btn_auto)
+
+        btn_add_chip = make_flat_button("+ 칩 추가", "#F1F5F9", "#334155", (74, 28), 8.4, False, "#CBD5E1")
+        btn_add_chip.Location = SD.Point(290, 8)
+        btn_add_chip.Click += self._on_add_chip
+        top_bar.Controls.Add(btn_add_chip)
+
+        self.lbl_status = WF.Label()
+        self.lbl_status.Text = ""
+        self.lbl_status.Font = SD.Font("Malgun Gothic", 8.3)
+        self.lbl_status.ForeColor = c_hex("#0F766E")
+        self.lbl_status.TextAlign = SD.ContentAlignment.MiddleRight
+        self.lbl_status.Location = SD.Point(374, 12)
+        self.lbl_status.Size = SD.Size(212, 20)
+        top_bar.Controls.Add(self.lbl_status)
+        self.Controls.Add(top_bar)
+
+        self.chip_flow = WF.FlowLayoutPanel()
+        self.chip_flow.Dock = WF.DockStyle.Top
+        self.chip_flow.Size = SD.Size(598, 68)
+        self.chip_flow.Padding = WF.Padding(10, 6, 10, 6)
+        self.chip_flow.BackColor = c_hex("#FFFFFF")
+        self.Controls.Add(self.chip_flow)
+
+        self.tb = WF.TextBox()
+        self.tb.Multiline = True
+        self.tb.ScrollBars = WF.ScrollBars.Vertical
+        self.tb.Font = SD.Font("Malgun Gothic", 10.5)
+        self.tb.Dock = WF.DockStyle.Fill
+        self.tb.BackColor = c_hex("#FFFBEB")
+        self.tb.ForeColor = c_hex("#0F172A")
+        self.tb.BorderStyle = WF.BorderStyle.FixedSingle
+        self.Controls.Add(self.tb)
+
+        bot = WF.Panel()
+        bot.Dock = WF.DockStyle.Bottom
+        bot.Size = SD.Size(598, 48)
+        bot.BackColor = c_hex("#F8FAFC")
+
+        btn_copy = make_flat_button("알림장 복사", "#0D9488", "#FFFFFF", (102, 32), 9.0, True)
+        btn_copy.Location = SD.Point(14, 8)
+        btn_copy.Click += self._on_copy
+        bot.Controls.Add(btn_copy)
+
+        btn_qr = make_flat_button("QR로 띄우기", "#0F766E", "#FFFFFF", (102, 32), 9.0, True)
+        btn_qr.Location = SD.Point(124, 8)
+        btn_qr.Click += self._on_qr
+        bot.Controls.Add(btn_qr)
+
+        btn_tv = make_flat_button("TV 크게 보기", "#14532D", "#FFFFFF", (106, 32), 9.0, True)
+        btn_tv.Location = SD.Point(234, 8)
+        btn_tv.Click += lambda s, e: self.manager.show_tv_notice(
+            f"{self.dtp.Value.Month}월 {self.dtp.Value.Day}일 알림장", self.tb.Text
+        )
+        bot.Controls.Add(btn_tv)
+        self.Controls.Add(bot)
+
+        self.tb.BringToFront()
+        self.Paint += lambda s, e: e.Graphics.DrawRectangle(SD.Pen(c_hex("#5EEAD4"), 1), 0, 0, self.Width - 1, self.Height - 1)
+        self.KeyDown += lambda s, e: self.Hide() if e.KeyCode == WF.Keys.Escape else None
+        self.Load += lambda s, e: apply_rounded_corners(self.Handle)
+        self._rebuild_chips()
+        self.generate_notice()
+
+    def _chips(self):
+        cfg = self.manager.data.setdefault("notice", {"chips": list(DEFAULT_NOTICE_CHIPS)})
+        return cfg.setdefault("chips", list(DEFAULT_NOTICE_CHIPS))
+
+    def _rebuild_chips(self):
+        self.chip_flow.Controls.Clear()
+        for ch in self._chips():
+            sel = ch in self._selected_chips
+            b = make_flat_button(
+                ch, "#0D9488" if sel else "#F1F5F9",
+                "#FFFFFF" if sel else "#334155",
+                (max(72, len(ch) * 12 + 18), 26), 8.2, sel,
+                "#0F766E" if sel else "#CBD5E1",
+            )
+            b.Margin = WF.Padding(3, 3, 3, 3)
+            b.Click += (lambda s, e, c=ch: self._toggle_chip(c))
+            self.chip_flow.Controls.Add(b)
+
+    def _toggle_chip(self, ch):
+        if ch in self._selected_chips:
+            self._selected_chips.discard(ch)
+        else:
+            self._selected_chips.add(ch)
+        self._rebuild_chips()
+        self.generate_notice()
+
+    def _on_add_chip(self, s, e):
+        dlg = WF.Form()
+        dlg.Text = "준비물/안내 칩 추가"
+        dlg.Size = SD.Size(320, 130)
+        dlg.StartPosition = WF.FormStartPosition.CenterParent
+        dlg.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+        dlg.MaximizeBox = False; dlg.MinimizeBox = False
+        tb = WF.TextBox(); tb.Location = SD.Point(14, 16); tb.Size = SD.Size(276, 26)
+        dlg.Controls.Add(tb)
+        ok = WF.Button(); ok.Text = "추가"; ok.DialogResult = WF.DialogResult.OK; ok.Location = SD.Point(214, 52)
+        dlg.AcceptButton = ok; dlg.Controls.Add(ok)
+        if dlg.ShowDialog(self) == WF.DialogResult.OK and tb.Text.strip():
+            txt = tb.Text.strip()
+            chips = self._chips()
+            if txt not in chips:
+                chips.append(txt)
+                self._selected_chips.add(txt)
+                self.manager.save()
+                self._rebuild_chips()
+                self.generate_notice()
+        dlg.Dispose()
+
+    def generate_notice(self):
+        v = self.dtp.Value
+        target_d = datetime.date(v.Year, v.Month, v.Day)
+        wd = target_d.weekday()
+        wd_txt = WEEKDAY_NAMES[wd] if wd < 5 else ("토" if wd == 5 else "일")
+        lines = [f"[{target_d.month}월 {target_d.day}일({wd_txt}) 알림장]"]
+        num = 1
+        if wd < 5:
+            grid = self.manager.data.get("timetable", {}).get("grid", {}).get(str(wd), {})
+            ordered = [f"{p}교시 {grid[str(p)]}" for p in range(1, 8) if grid.get(str(p))]
+            if ordered:
+                lines.append(f"{num}. 시간표: " + ", ".join(ordered))
+                num += 1
+        upcoming = []
+        for it in self.manager.data.get("ddays", []):
+            try:
+                y, m, d = map(int, it["date"].split("-"))
+                diff = (datetime.date(y, m, d) - target_d).days
+                if 0 <= diff <= 7:
+                    tag = "당일" if diff == 0 else f"D-{diff}"
+                    upcoming.append(f"{it['title']}({tag})")
+            except Exception:
+                continue
+        if upcoming:
+            lines.append(f"{num}. 학사일정: " + ", ".join(upcoming[:3]))
+            num += 1
+        for ch in self._chips():
+            if ch in self._selected_chips:
+                lines.append(f"{num}. {ch}")
+                num += 1
+        if num == 1:
+            lines.append("1. 안전하고 즐거운 하루 보내기")
+        self.tb.Text = "\r\n".join(lines)
+        self.lbl_status.Text = "자동 생성 완료"
+
+    def _on_copy(self, s, e):
+        try:
+            WF.Clipboard.SetText(self.tb.Text)
+            self.lbl_status.Text = "클립보드 복사 완료!"
+        except Exception:
+            self.lbl_status.Text = "복사 실패"
+
+    def _on_qr(self, s, e):
+        try:
+            import subprocess, sys, tempfile
+            tf = os.path.join(tempfile.gettempdir(), "ssaemdesk_notice_qr.txt")
+            with open(tf, "w", encoding="utf-8") as f:
+                f.write(self.tb.Text)
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--qrmaker", "--text-file", tf]
+            else:
+                gw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "google_widget.py")
+                pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                if not os.path.exists(pyw):
+                    pyw = sys.executable
+                cmd = [pyw, gw, "--qrmaker", "--text-file", tf]
+            subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(__file__)))
+            self.lbl_status.Text = "QR 창 열기 완료"
+        except Exception:
+            self.lbl_status.Text = "QR 실행 실패"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 매니저
+# ═══════════════════════════════════════════════════════════════════════════════
 class ClassroomToolsManager:
     def __init__(self, app, data_dir):
         self.app = app
@@ -3380,10 +4588,18 @@ class ClassroomToolsManager:
         self.tv_timetable_form = None
         self.snippets_form = None
         self.picker_form = None
+        self.seat_form = None
+        self.tv_seat_form = None
+        self.tv_scoreboard_form = None
+        self.notice_form = None
+        self.tv_notice_form = None
+        self.toast_form = None
+        self._capture_overlay = None
         self._last_alerted_key = None
+        self._alerted_keys = set()
         self._stop_flag = False
 
-        # 수업 3분 전 알림 감시 스레드
+        # 수업/쉬는시간 은은한 알림 감시 스레드
         if not getattr(app, "test_mode", False):
             threading.Thread(target=self._period_alert_loop, daemon=True).start()
 
@@ -3393,6 +4609,8 @@ class ClassroomToolsManager:
                 "grade": 3,
                 "class_nm": 1,
                 "alert_3min": True,
+                "alert_lead_min": 3,
+                "alert_break": True,
                 "period_times": [dict(x) for x in DEFAULT_PERIOD_TIMES],
                 "grid": {str(d): {} for d in range(5)},
             },
@@ -3402,6 +4620,22 @@ class ClassroomToolsManager:
                 "students": [],
                 "picked": [],
                 "no_repeat": True,
+            },
+            "seats": {
+                "rows": 4,
+                "cols": 5,
+                "board_top": True,
+                "assignments": {},
+                "locked": [],
+                "empty": [],
+            },
+            "scoreboard": {
+                "groups": [
+                    {"name": f"{i+1}모둠", "score": 0, "members": []} for i in range(4)
+                ],
+            },
+            "notice": {
+                "chips": list(DEFAULT_NOTICE_CHIPS),
             },
             "ezedu": {
                 "ics_url": "",
@@ -3426,6 +4660,12 @@ class ClassroomToolsManager:
                         d["snippets"] = raw["snippets"]
                     if isinstance(raw.get("picker"), dict):
                         d["picker"].update(raw["picker"])
+                    if isinstance(raw.get("seats"), dict):
+                        d["seats"].update(raw["seats"])
+                    if isinstance(raw.get("scoreboard"), dict):
+                        d["scoreboard"].update(raw["scoreboard"])
+                    if isinstance(raw.get("notice"), dict):
+                        d["notice"].update(raw["notice"])
                     if isinstance(raw.get("ezedu"), dict):
                         d["ezedu"].update(raw["ezedu"])
                     if not raw.get("doc_templates_v1"):
@@ -3526,7 +4766,7 @@ class ClassroomToolsManager:
     def _period_alert_loop(self):
         while not self._stop_flag:
             try:
-                time.sleep(25)
+                time.sleep(15)
                 tt = self.data.get("timetable", {})
                 if not tt.get("alert_3min", True):
                     continue
@@ -3534,38 +4774,77 @@ class ClassroomToolsManager:
                 wd = now.weekday()
                 if wd > 4:
                     continue
+                today_tag = now.strftime("%Y%m%d")
                 cur_min = now.hour * 60 + now.minute
+                lead = int(tt.get("alert_lead_min", 3) or 3)
+                alert_break = bool(tt.get("alert_break", True))
                 grid = tt.get("grid", {}).get(str(wd), {})
+                parsed = []
                 for pt in tt.get("period_times", DEFAULT_PERIOD_TIMES):
                     try:
-                        h, m = map(int, pt["start"].split(":"))
-                        s_m = h * 60 + m
+                        sh, sm = map(int, pt["start"].split(":"))
+                        eh, em = map(int, pt["end"].split(":"))
+                        parsed.append((pt["period"], sh * 60 + sm, eh * 60 + em, pt["start"], pt["end"]))
                     except Exception:
                         continue
-                    if s_m - cur_min == 3:
-                        alert_key = f"{now.strftime('%Y%m%d')}_{pt['period']}"
-                        if alert_key != self._last_alerted_key:
-                            self._last_alerted_key = alert_key
-                            subj = grid.get(str(pt["period"]), "") or "수업"
-                            self._show_period_alert(pt["period"], subj, pt["start"])
+                for idx, (p, s_m, e_m, s_str, e_str) in enumerate(parsed):
+                    subj = (grid.get(str(p), "") or "").strip()
+                    if subj and s_m - cur_min == lead:
+                        akey = f"{today_tag}_pre_{p}"
+                        if akey not in self._alerted_keys:
+                            self._alerted_keys.add(akey)
+                            self._show_bell_toast(
+                                f"{lead}분 후 {p}교시 시작 ({s_str})",
+                                f"다음 수업: [{subj}]",
+                                accent="#10B981",
+                                chime=True,
+                            )
+                    if alert_break and subj and cur_min == e_m and idx + 1 < len(parsed):
+                        np, ns_m, _, ns_str, _ = parsed[idx + 1]
+                        nsubj = (grid.get(str(np), "") or "").strip()
+                        if not nsubj:
+                            continue
+                        gap = ns_m - e_m
+                        bkey = f"{today_tag}_brk_{p}"
+                        if bkey not in self._alerted_keys:
+                            self._alerted_keys.add(bkey)
+                            if gap >= 30:
+                                self._show_bell_toast(
+                                    f"즐거운 점심시간! ({e_str}~{ns_str})",
+                                    f"다음: {np}교시 [{nsubj}]",
+                                    accent="#F59E0B",
+                                    chime=False,
+                                )
+                            else:
+                                self._show_bell_toast(
+                                    f"{p}교시 끝 · {gap}분 쉬는시간",
+                                    f"다음: {np}교시 [{nsubj}] ({ns_str})",
+                                    accent="#3B82F6",
+                                    chime=False,
+                                )
             except Exception:
                 pass
 
-    def _show_period_alert(self, period, subj, start_str):
-        play_chime_async()
+    def _show_bell_toast(self, title, body, accent="#10B981", chime=True):
+        if chime:
+            play_chime_async()
         def _ui():
             try:
-                if hasattr(self.app, "dock") and self.app.dock and self.app.dock.tray:
-                    self.app.dock.tray.ShowBalloonTip(
-                        4500,
-                        f"수업 3분 전 ({start_str})",
-                        f"곧 {period}교시 [{subj}] 수업이 시작됩니다!",
-                        WF.ToolTipIcon.Info,
-                    )
+                if self.toast_form is None or self.toast_form.IsDisposed:
+                    self.toast_form = ClassBellToastForm()
+                self.toast_form.show_toast(title, body, accent=accent)
             except Exception:
                 pass
         if hasattr(self.app, "dock") and self.app.dock:
             self.app.dock.ui(_ui)
+
+    def _show_period_alert(self, period, subj, start_str):
+        self._show_bell_toast(
+            f"수업 3분 전 ({start_str})",
+            f"곧 {period}교시 [{subj}] 수업이 시작됩니다!",
+            accent="#10B981",
+            chime=True,
+        )
 
     # ── 토글 / 상태 조회 ──
     def toggle_timer(self):
@@ -3651,6 +4930,85 @@ class ClassroomToolsManager:
             self._notify_dock()
         self.app.dock.ui(_do)
 
+    def start_capture_to_panseo(self):
+        def _do():
+            try:
+                ov = ScreenCaptureOverlay()
+                self._capture_overlay = ov
+                ov.Show()
+                ov.BringToFront()
+                ov.Activate()
+            except Exception:
+                pass
+        self.app.dock.ui(_do)
+
+    def toggle_seat(self):
+        def _do():
+            if self.seat_form is None or self.seat_form.IsDisposed:
+                self.seat_form = SeatScoreboardForm(self)
+                self.seat_form.VisibleChanged += lambda s, e: self._notify_dock()
+            if self.seat_form.Visible:
+                self.seat_form.Hide()
+            else:
+                self.seat_form.refresh_state()
+                self.seat_form.Show()
+                self.seat_form.BringToFront()
+            self._notify_dock()
+        self.app.dock.ui(_do)
+
+    def toggle_tv_seat(self):
+        def _do():
+            if self.tv_seat_form is None or self.tv_seat_form.IsDisposed:
+                self.tv_seat_form = TvSeatForm(self)
+            if self.tv_seat_form.Visible:
+                self.tv_seat_form.Hide()
+            else:
+                self.tv_seat_form.place_on_tv()
+                self.tv_seat_form.Show()
+                self.tv_seat_form.BringToFront()
+        self.app.dock.ui(_do)
+
+    def refresh_tv_seat_if_open(self):
+        if self.tv_seat_form and not self.tv_seat_form.IsDisposed and self.tv_seat_form.Visible:
+            self.tv_seat_form.Invalidate()
+
+    def toggle_tv_scoreboard(self):
+        def _do():
+            if self.tv_scoreboard_form is None or self.tv_scoreboard_form.IsDisposed:
+                self.tv_scoreboard_form = TvScoreboardForm(self)
+            if self.tv_scoreboard_form.Visible:
+                self.tv_scoreboard_form.Hide()
+            else:
+                self.tv_scoreboard_form.place_on_tv()
+                self.tv_scoreboard_form.Show()
+                self.tv_scoreboard_form.BringToFront()
+        self.app.dock.ui(_do)
+
+    def refresh_tv_scoreboard_if_open(self):
+        if self.tv_scoreboard_form and not self.tv_scoreboard_form.IsDisposed and self.tv_scoreboard_form.Visible:
+            self.tv_scoreboard_form.Invalidate()
+
+    def toggle_notice(self):
+        def _do():
+            if self.notice_form is None or self.notice_form.IsDisposed:
+                self.notice_form = NoticeGeneratorForm(self)
+                self.notice_form.VisibleChanged += lambda s, e: self._notify_dock()
+            if self.notice_form.Visible:
+                self.notice_form.Hide()
+            else:
+                self.notice_form.generate_notice()
+                self.notice_form.Show()
+                self.notice_form.BringToFront()
+            self._notify_dock()
+        self.app.dock.ui(_do)
+
+    def show_tv_notice(self, title, body):
+        def _do():
+            if self.tv_notice_form is None or self.tv_notice_form.IsDisposed:
+                self.tv_notice_form = TvNoticeForm()
+            self.tv_notice_form.show_notice(title, body)
+        self.app.dock.ui(_do)
+
     def is_active(self, key):
         try:
             if key == "timer":
@@ -3661,6 +5019,10 @@ class ClassroomToolsManager:
                 return bool(self.snippets_form and not self.snippets_form.IsDisposed and self.snippets_form.Visible)
             if key == "picker":
                 return bool(self.picker_form and not self.picker_form.IsDisposed and self.picker_form.Visible)
+            if key == "seat":
+                return bool(self.seat_form and not self.seat_form.IsDisposed and self.seat_form.Visible)
+            if key == "notice":
+                return bool(self.notice_form and not self.notice_form.IsDisposed and self.notice_form.Visible)
         except Exception:
             pass
         return False
@@ -3675,7 +5037,10 @@ class ClassroomToolsManager:
 
     def hide_all(self):
         def _do():
-            for f in (self.timer_form, self.timetable_form, self.snippets_form, self.picker_form):
+            for f in (
+                self.timer_form, self.timetable_form, self.snippets_form,
+                self.picker_form, self.seat_form, self.notice_form,
+            ):
                 if f and not f.IsDisposed and f.Visible:
                     f.Hide()
             self._notify_dock()
@@ -3684,7 +5049,12 @@ class ClassroomToolsManager:
     def close_all(self):
         self._stop_flag = True
         def _do():
-            for f in (self.timer_form, self.timetable_form, self.tv_timetable_form, self.snippets_form, self.picker_form):
+            for f in (
+                self.timer_form, self.timetable_form, self.tv_timetable_form,
+                self.snippets_form, self.picker_form, self.seat_form,
+                self.tv_seat_form, self.tv_scoreboard_form, self.notice_form,
+                self.tv_notice_form, self.toast_form,
+            ):
                 if f and not f.IsDisposed:
                     try:
                         f.Close()
