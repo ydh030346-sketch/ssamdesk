@@ -1209,22 +1209,29 @@ class TimetableDdayForm(WF.Form):
         bar.Controls.Add(self.btn_edit_times)
 
         self.chk_alert = WF.CheckBox()
-        self.chk_alert.Text = "은은한 알림"
+        self.chk_alert.Text = "알림"
         self.chk_alert.Font = SD.Font("Malgun Gothic", 8.5)
         self.chk_alert.ForeColor = c_hex("#334155")
         self.chk_alert.AutoSize = True
-        self.chk_alert.Location = SD.Point(406, 8)
+        self.chk_alert.Location = SD.Point(402, 8)
         self.chk_alert.Checked = bool(tt_data.get("alert_3min", True))
         self.chk_alert.CheckedChanged += self._on_alert_toggle
         bar.Controls.Add(self.chk_alert)
+
+        self.btn_preview_toast = make_flat_button("미리보기", "#ECFDF5", "#047857", (58, 26), 8.0, True, "#A7F3D0")
+        self.btn_preview_toast.Location = SD.Point(454, 5)
+        self.btn_preview_toast.Click += lambda s, e: self.manager._show_bell_toast(
+            "3분 후 3교시 시작 (10:40)", "다음 수업: [수학]  (미리보기)", accent="#10B981", chime=True
+        )
+        bar.Controls.Add(self.btn_preview_toast)
 
         self.lbl_tt_status = WF.Label()
         self.lbl_tt_status.Text = "칸 클릭 수정"
         self.lbl_tt_status.Font = SD.Font("Malgun Gothic", 7.8)
         self.lbl_tt_status.ForeColor = c_hex("#64748B")
         self.lbl_tt_status.TextAlign = SD.ContentAlignment.MiddleRight
-        self.lbl_tt_status.Location = SD.Point(508, 8)
-        self.lbl_tt_status.Size = SD.Size(94, 20)
+        self.lbl_tt_status.Location = SD.Point(516, 8)
+        self.lbl_tt_status.Size = SD.Size(84, 20)
         bar.Controls.Add(self.lbl_tt_status)
 
         self.pnl_tt.Controls.Add(bar)
