@@ -615,11 +615,19 @@ def load_config():
                 cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
                 ei.insert(cap_at, "capture")
             cfg["enabled_items"] = ei
-        if prev_ver < 11 and isinstance(cfg.get("enabled_items"), list):
+        if prev_ver < 12 and isinstance(cfg.get("enabled_items"), list):
             ei = [k for k in cfg["enabled_items"] if k != "bakkum"]
+            ins_at = (ei.index("picker") + 1) if "picker" in ei else len(ei)
+            for nk in ("seat", "notice"):
+                if nk not in ei:
+                    ei.insert(ins_at, nk)
+                    ins_at += 1
             if "converter" not in ei:
                 conv_at = (ei.index("snippets") + 1) if "snippets" in ei else len(ei)
                 ei.insert(conv_at, "converter")
+            if "capture" not in ei:
+                cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
+                ei.insert(cap_at, "capture")
             cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
@@ -639,7 +647,7 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 11
+    cfg["unified_version"] = 12
     return cfg
 
 
