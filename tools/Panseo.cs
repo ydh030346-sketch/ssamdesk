@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -260,7 +261,7 @@ namespace Panseo
         {
             try
             {
-                if (converter == null) { converter = new RichTextBox(); IntPtr h = converter.Handle; }
+                if (converter == null) { converter = new RichEdit50(); IntPtr h = converter.Handle; }
                 converter.Rtf = rtf;
                 return converter.Text;
             }
@@ -459,7 +460,7 @@ namespace Panseo
             listBtns.Controls.Add(delBtn);
 
             // ---- 오른쪽: 서식 도구 + 내용 ----
-            box = new RichTextBox();
+            box = new RichEdit50();
             box.Dock = DockStyle.Fill;
             box.AcceptsTab = true;
             box.DetectUrls = false;
@@ -608,8 +609,8 @@ namespace Panseo
             imgSizeCombo.AutoSize = false;
             imgSizeCombo.Width = (int)(86 * dpi);
             imgSizeCombo.Items.AddRange(new object[] { "작게", "보통", "크게", "원본" });
-            imgSizeCombo.SelectedIndex = 1;
-            imgSizeCombo.ToolTipText = "삽입할 그림 최대 너비 (작게 360 / 보통 560 / 크게 840 / 원본)";
+            imgSizeCombo.SelectedIndex = 3;
+            imgSizeCombo.ToolTipText = "삽입할 그림 표시 너비 (작게 600 / 보통 1000 / 크게 1400 / 원본 · 화질은 항상 원본 PNG 유지)";
             t.Items.Add(imgSizeCombo);
 
             UpdateAutoSwatch();
@@ -835,12 +836,12 @@ namespace Panseo
 
         int TargetImageMaxWidth()
         {
-            if (imgSizeCombo == null) return 560;
+            if (imgSizeCombo == null) return 0;
             switch (imgSizeCombo.SelectedIndex)
             {
-                case 0: return 360;
-                case 1: return 560;
-                case 2: return 840;
+                case 0: return 600;
+                case 1: return 1000;
+                case 2: return 1400;
                 default: return 0; // 원본
             }
         }
@@ -902,14 +903,25 @@ namespace Panseo
         void InsertImageObject(Image src)
         {
             if (src == null) return;
-            int maxW = TargetImageMaxWidth();
-            int nw = src.Width, nh = src.Height;
-            if (maxW > 0 && nw > maxW)
+            // 1. 픽셀 해상도는 최대 2400px까지 원본 화질 그대로 보존 (캡처·학습지 100% 무손실)
+            int pixW = src.Width, pixH = src.Height;
+            const int MaxStorePx = 2400;
+            if (pixW > MaxStorePx)
             {
-                nh = Math.Max(1, (int)Math.Round(nh * (double)maxW / nw));
-                nw = maxW;
+                pixH = Math.Max(1, (int)Math.Round(pixH * (double)MaxStorePx / pixW));
+                pixW = MaxStorePx;
             }
-            using (Bitmap bmp = new Bitmap(nw, nh))
+            // 2. 화면 표시 크기(twips)만 콤보박스 설정에 따라 조절 (칠판에서 확대해도 원본 픽셀 유지!)
+            int maxGoalW = TargetImageMaxWidth();
+            int goalW = pixW, goalH = pixH;
+            if (maxGoalW > 0 && goalW > maxGoalW)
+            {
+                goalH = Math.Max(1, (int)Math.Round(goalH * (double)maxGoalW / goalW));
+                goalW = maxGoalW;
+            }
+
+            byte[] pngBytes;
+            using (Bitmap bmp = new Bitmap(pixW, pixH, PixelFormat.Format32bppArgb))
             {
                 bmp.SetResolution(96f, 96f);
                 using (Graphics g = Graphics.FromImage(bmp))
@@ -918,31 +930,42 @@ namespace Panseo
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.SmoothingMode = SmoothingMode.HighQuality;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.DrawImage(src, 0, 0, nw, nh);
+                    g.DrawImage(src, 0, 0, pixW, pixH);
                 }
-                IDataObject prev = null;
-                try { prev = Clipboard.GetDataObject(); } catch { }
-                try
+                using (MemoryStream ms = new MemoryStream())
                 {
-                    Clipboard.SetImage(bmp);
-                    box.Focus();
-                    box.Paste(DataFormats.GetFormat(DataFormats.Bitmap));
-                    Native.SetZoom(box, EditorZoom);
-                }
-                finally
-                {
-                    // 기존 텍스트 클립보드가 있었다면 복구
-                    try
-                    {
-                        if (prev != null && prev.GetDataPresent(DataFormats.UnicodeText))
-                        {
-                            string oldTxt = prev.GetData(DataFormats.UnicodeText) as string;
-                            if (!string.IsNullOrEmpty(oldTxt)) Clipboard.SetText(oldTxt);
-                        }
-                    }
-                    catch { }
+                    bmp.Save(ms, ImageFormat.Png);
+                    pngBytes = ms.ToArray();
                 }
             }
+
+            // 3. RichEdit50W 무손실 \pngblip으로 직접 삽입 (클립보드 보존 + 칠판 확대 시 초고화질 유지)
+            int picw = (int)Math.Round(pixW * 2540.0 / 96.0);
+            int pich = (int)Math.Round(pixH * 2540.0 / 96.0);
+            int picwgoal = goalW * 15;
+            int pichgoal = goalH * 15;
+            StringBuilder sb = new StringBuilder(pngBytes.Length * 2 + 128);
+            sb.Append(@"{\rtf1\ansi\deff0{\pict\pngblip\picw");
+            sb.Append(picw);
+            sb.Append(@"\pich");
+            sb.Append(pich);
+            sb.Append(@"\picwgoal");
+            sb.Append(picwgoal);
+            sb.Append(@"\pichgoal");
+            sb.Append(pichgoal);
+            sb.Append(' ');
+            const string hexChars = "0123456789abcdef";
+            for (int i = 0; i < pngBytes.Length; i++)
+            {
+                byte b = pngBytes[i];
+                sb.Append(hexChars[b >> 4]);
+                sb.Append(hexChars[b & 0x0F]);
+            }
+            sb.Append("}}");
+
+            box.Focus();
+            box.SelectedRtf = sb.ToString();
+            Native.SetZoom(box, EditorZoom);
         }
 
         static bool IsImagePath(string path)
@@ -1065,7 +1088,24 @@ namespace Panseo
     }
 
     // 판서 글자를 보여주기만 하는 상자. 마우스는 뒤의 창으로 통과시키고 커서도 안 보이게 한다.
-    class DisplayBox : RichTextBox
+    class RichEdit50 : RichTextBox
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+        static extern IntPtr LoadLibrary(string lpFileName);
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                if (LoadLibrary("msftedit.dll") != IntPtr.Zero)
+                    cp.ClassName = "RICHEDIT50W";
+                return cp;
+            }
+        }
+    }
+
+    class DisplayBox : RichEdit50
     {
         public int RequestedHeight = -1;
 
