@@ -6,7 +6,7 @@
 
 ## 1. 프로젝트 기본 정보
 - **앱 이름**: `쌤 데스크` (`SsaemDesk`)
-- **현재 버전**: `v8.0` (`auto_updater.py`의 `APP_VERSION` & `build/setup.iss`의 `AppVersion` 동기화 필수)
+- **현재 버전**: `v8.0.1` (`auto_updater.py`의 `APP_VERSION` & `build/setup.iss`의 `AppVersion` 동기화 필수)
 - **GitHub 자동 업데이트 저장소**: `ydh030346-sketch/ssamdesk` (Public, Releases에 `.exe` 업로드 시 자동 감지)
 - **사용자 실시간 데이터 경로**: `%APPDATA%\GoogleWidget\`
   - `config.json` (위젯 배치, 활성 기능 목록 `enabled_items`, 급식 학교코드, 자동 업데이트 설정)

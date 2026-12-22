@@ -1,7 +1,7 @@
 ; 쌤 데스크 (교사용 올인원 맞춤 데스크톱 독) 설치 파일 (Inno Setup)
 ; 포함 항목: 구글 캘린더 · Keep · Tasks · 아침활동 · 전국 학교 급식 · 노션 교무수첩 · 바탕화면 메모 · 수업 타이머 · 시간표/D-Day · 상용구 · 수업모드 · 교실 판서 · QR생성
 #define AppName "쌤 데스크"
-#define AppVersion "8.0"
+#define AppVersion "8.0.1"
 #define ExeName "SsaemDesk.exe"
 
 [Setup]

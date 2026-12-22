@@ -360,33 +360,46 @@ def extract_youtube_id(url_or_id):
     return ""
 
 
-def build_clean_youtube_html(vid, title="교실 깔끔 유튜브"):
-    embed_url = f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1"
-    watch_url = f"https://www.youtube.com/watch?v={vid}"
-    safe_title = (title or "교실 깔끔 유튜브").replace("<", "&lt;").replace(">", "&gt;")
-    return f"""<!DOCTYPE html>
-<html lang="ko"><head><meta charset="utf-8"><title>{safe_title}</title>
-<style>
-  html, body {{ margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; font-family:'Malgun Gothic',sans-serif; }}
-  iframe {{ width:100vw; height:100vh; border:0; display:block; }}
-  .bar {{
-    position:fixed; top:10px; right:14px; z-index:99; display:flex; gap:8px;
-    opacity:0.15; transition:opacity 0.2s;
-  }}
-  .bar:hover {{ opacity:1; }}
-  .btn {{
-    background:rgba(15,23,42,0.85); color:#fff; border:1px solid rgba(255,255,255,0.25);
-    border-radius:8px; padding:6px 12px; font-size:13px; cursor:pointer; text-decoration:none;
-  }}
-  .btn:hover {{ background:#0284C7; }}
-</style></head>
-<body>
-  <div class="bar">
-    <a class="btn" href="{watch_url}" target="_blank">재생 안 될 때 원본 열기</a>
-    <button class="btn" onclick="window.close()">닫기</button>
-  </div>
-  <iframe src="{embed_url}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>
-</body></html>"""
+CLEAN_YT_INJECT_JS = r"""
+(() => {
+  if (document.getElementById('ssaemdesk-clean-yt-css')) return;
+  const style = document.createElement('style');
+  style.id = 'ssaemdesk-clean-yt-css';
+  style.textContent = `
+    html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+    #masthead-container, #secondary, #below, #comments, #related, ytd-mini-guide-renderer,
+    tp-yt-app-drawer, .ytp-ce-element, .ytp-endscreen-content, .ytp-pause-overlay,
+    ytd-merch-shelf-renderer, #chat-container { display: none !important; }
+    ytd-app, #page-manager, ytd-watch-flexy, #columns, #primary, #primary-inner, #player,
+    #player-container-outer, #player-container-inner, #player-container, #ytd-player,
+    #container.ytd-player, .html5-video-player {
+      position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+      max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important;
+      background: #000 !important; z-index: 9990 !important;
+    }
+    video.html5-main-video {
+      width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important;
+    }
+    #ssaemdesk-yt-close {
+      position: fixed; top: 12px; right: 16px; z-index: 2147483647;
+      background: rgba(15,23,42,0.82); color: #fff; border: 1px solid rgba(255,255,255,0.28);
+      border-radius: 8px; padding: 7px 14px; font: bold 13px 'Malgun Gothic', sans-serif;
+      cursor: pointer; opacity: 0.18; transition: opacity 0.2s;
+    }
+    #ssaemdesk-yt-close:hover { opacity: 1; background: #EF4444; }
+  `;
+  document.head.appendChild(style);
+  const btn = document.createElement('button');
+  btn.id = 'ssaemdesk-yt-close';
+  btn.textContent = '× 닫기';
+  btn.onclick = () => window.close();
+  document.body.appendChild(btn);
+  setTimeout(() => {
+    const v = document.querySelector('video');
+    if (v && v.paused) { v.play().catch(() => {}); }
+  }, 700);
+})();
+"""
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1223,11 +1236,11 @@ class ClassMagicForm(WF.Form):
             return
         scr = pick_tv_screen()[0] if on_tv else WF.Screen.PrimaryScreen
         b = scr.Bounds
-        html = build_clean_youtube_html(vid, title)
+        watch_url = f"https://www.youtube.com/watch?v={vid}"
         try:
-            webview.create_window(
+            win = webview.create_window(
                 f"{title} — 쌤 데스크",
-                html=html,
+                url=watch_url,
                 x=b.Left,
                 y=b.Top,
                 width=b.Width,
@@ -1236,6 +1249,16 @@ class ClassMagicForm(WF.Form):
                 on_top=True,
                 background_color="#000000",
             )
+
+            def _apply_clean():
+                for delay in (0.3, 1.0, 2.2):
+                    time.sleep(delay)
+                    try:
+                        win.evaluate_js(CLEAN_YT_INJECT_JS)
+                    except Exception:
+                        break
+
+            win.events.loaded += lambda: threading.Thread(target=_apply_clean, daemon=True).start()
             self.lbl_yt_st.Text = f"✓ {'교실 TV' if on_tv else '주 모니터'}에 깔끔 재생기를 띄웠습니다!"
         except Exception as ex:
             self.lbl_yt_st.Text = f"재생기 오류: {ex}"
