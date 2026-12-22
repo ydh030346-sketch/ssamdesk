@@ -150,48 +150,136 @@ def draw_pushpin(g, cx, cy, pinned=True, color=None):
     brush.Dispose()
 
 
-def _ensure_soft_bgm_wav():
-    """따뜻한 일렉트릭 피아노/오르골 톤의 은은한 수업 전환 BGM WAV를 생성·캐시합니다."""
+BELL_SOUND_OPTIONS = [
+    ("orgel", "은은한 오르골 아르페지오", "따뜻한 일렉트릭 피아노·오르골 화음 (기본, 4.2초)"),
+    ("westminster", "학교 종소리 (웨스트민스터)", "익숙한 딩-동-댕-동 학교 종소리 (부드러운 벨, 4.4초)"),
+    ("marimba", "경쾌한 마림바 멜로디", "밝고 산뜻한 초등 교실용 마림바 5음계 (3.0초)"),
+    ("kalimba", "포근한 칼림바 (아침 햇살)", "영롱하고 차분한 칼림바 멜로디 (3.6초)"),
+    ("chime4", "맑은 4음 실로폰 차임", "짧고 깔끔한 도-미-솔-도 실로폰 종소리 (2.2초)"),
+    ("harp", "잔잔한 하프 글리산도", "부드럽게 올라가는 우아한 하프 아르페지오 (3.2초)"),
+    ("dingdong", "심플 딩동 안내음", "방송실 스타일의 깔끔한 2음 딩-동 (1.9초)"),
+    ("custom", "내 음악 파일 (.wav)", "직접 가지고 있는 WAV 효과음·노래 파일 사용"),
+    ("mute", "무음 (화면 알림만)", "소리 없이 알림 카드만 조용히 표시"),
+]
+
+
+def _synth_bell_wav(sound_id):
+    """선택된 sound_id에 맞는 고음질 교실용 알림음 WAV를 합성·캐시합니다."""
     import struct, tempfile, wave
-    wav_path = os.path.join(tempfile.gettempdir(), "ssaemdesk_soft_bgm_v2.wav")
-    if os.path.exists(wav_path) and os.path.getsize(wav_path) > 40000:
+    sid = sound_id if sound_id in {k for k, _, _ in BELL_SOUND_OPTIONS} else "orgel"
+    wav_path = os.path.join(tempfile.gettempdir(), f"ssaemdesk_bell_{sid}_v1.wav")
+    if os.path.exists(wav_path) and os.path.getsize(wav_path) > 12000:
         return wav_path
+
     sr = 22050
-    dur = 4.2
+    two_pi = 2.0 * math.pi
+
+    if sid == "westminster":
+        # 클래식 학교 종소리 (E4-C4-D4-G3 / G3-D4-E4-C4, 부드러운 튜블러 벨)
+        dur = 4.6
+        notes = [
+            (0.00, 329.63, 1.3, 0.24),  # E4
+            (0.55, 261.63, 1.3, 0.24),  # C4
+            (1.10, 293.66, 1.3, 0.24),  # D4
+            (1.65, 196.00, 1.6, 0.26),  # G3
+            (2.40, 196.00, 1.3, 0.23),  # G3
+            (2.95, 293.66, 1.3, 0.24),  # D4
+            (3.50, 329.63, 1.3, 0.24),  # E4
+            (4.05, 261.63, 1.4, 0.26),  # C4
+        ]
+        harmonics = [(1.0, 1.0, 1.6), (2.0, 0.38, 2.8), (3.0, 0.16, 4.5), (4.2, 0.06, 7.0)]
+        att_s = 0.014
+    elif sid == "marimba":
+        # 밝고 경쾌한 마림바 펜타토닉 멜로디 (C5-D5-E5-G5-A5-G5-E5-C6)
+        dur = 3.1
+        notes = [
+            (0.00, 523.25, 0.55, 0.26),  # C5
+            (0.20, 587.33, 0.55, 0.24),  # D5
+            (0.40, 659.25, 0.60, 0.26),  # E5
+            (0.62, 783.99, 0.65, 0.27),  # G5
+            (0.92, 880.00, 0.65, 0.25),  # A5
+            (1.18, 783.99, 0.60, 0.24),  # G5
+            (1.44, 659.25, 0.65, 0.24),  # E5
+            (1.75, 1046.50, 1.25, 0.28), # C6
+            (1.75, 523.25, 1.25, 0.16),  # C5 화음
+        ]
+        harmonics = [(1.0, 1.0, 4.2), (3.98, 0.22, 11.0)]
+        att_s = 0.006
+    elif sid == "kalimba":
+        # 포근한 칼림바 멜로디 (G4-B4-D5-G5-F#5-D5-B4-G5)
+        dur = 3.6
+        notes = [
+            (0.00, 392.00, 1.3, 0.22),   # G4
+            (0.32, 493.88, 1.3, 0.20),   # B4
+            (0.64, 587.33, 1.4, 0.21),   # D5
+            (0.96, 783.99, 1.5, 0.20),   # G5
+            (1.42, 739.99, 1.3, 0.18),   # F#5
+            (1.74, 587.33, 1.3, 0.19),   # D5
+            (2.06, 493.88, 1.4, 0.19),   # B4
+            (2.42, 783.99, 1.5, 0.21),   # G5
+            (2.42, 392.00, 1.5, 0.15),   # G4
+        ]
+        harmonics = [(1.0, 1.0, 2.3), (2.0, 0.15, 5.0), (2.9, 0.12, 8.5)]
+        att_s = 0.008
+    elif sid == "chime4":
+        # 맑은 4음 실로폰 차임 (C5-E5-G5-C6)
+        dur = 2.3
+        notes = [
+            (0.00, 523.25, 1.0, 0.24),
+            (0.28, 659.25, 1.0, 0.24),
+            (0.56, 783.99, 1.1, 0.25),
+            (0.86, 1046.50, 1.4, 0.28),
+        ]
+        harmonics = [(1.0, 1.0, 2.4), (2.0, 0.28, 4.5), (3.0, 0.12, 7.5)]
+        att_s = 0.007
+    elif sid == "harp":
+        # 잔잔한 하프 글리산도 (C4-D4-E4-G4-A4-C5-D5-E5-G5-C6)
+        dur = 3.4
+        harp_freqs = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 1046.50]
+        notes = [(i * 0.16, f, 1.9, 0.16) for i, f in enumerate(harp_freqs)]
+        harmonics = [(1.0, 1.0, 1.7), (2.0, 0.30, 3.4), (3.0, 0.10, 5.5)]
+        att_s = 0.012
+    elif sid == "dingdong":
+        # 방송실 심플 2음 딩-동 (G5 -> E5)
+        dur = 2.0
+        notes = [
+            (0.00, 783.99, 1.1, 0.28),  # G5
+            (0.48, 659.25, 1.5, 0.28),  # E5
+        ]
+        harmonics = [(1.0, 1.0, 2.2), (2.0, 0.32, 4.0), (3.0, 0.10, 6.5)]
+        att_s = 0.010
+    else:
+        # orgel (기본): 부드러운 Cmaj9 -> Fmaj7 -> C5 오르골/일렉트릭 피아노
+        dur = 4.2
+        notes = [
+            (0.00, 261.63, 2.2, 0.16),
+            (0.28, 329.63, 2.0, 0.14),
+            (0.56, 392.00, 1.9, 0.13),
+            (0.84, 493.88, 1.8, 0.11),
+            (1.12, 587.33, 1.9, 0.10),
+            (1.65, 349.23, 2.1, 0.14),
+            (1.93, 440.00, 2.0, 0.13),
+            (2.21, 523.25, 1.9, 0.12),
+            (2.52, 659.25, 1.6, 0.10),
+            (2.90, 523.25, 1.3, 0.09),
+        ]
+        harmonics = [(1.0, 1.0, 1.9), (2.0, 0.24, 3.5), (3.0, 0.08, 5.0)]
+        att_s = 0.025
+
     n = int(sr * dur)
     buf = [0.0] * n
-    # 부드러운 Cmaj9 -> Fmaj7 -> G6 아르페지오 (시작시간, 주파수, 지속, 볼륨)
-    notes = [
-        (0.00, 261.63, 2.2, 0.16),  # C4
-        (0.28, 329.63, 2.0, 0.14),  # E4
-        (0.56, 392.00, 1.9, 0.13),  # G4
-        (0.84, 493.88, 1.8, 0.11),  # B4
-        (1.12, 587.33, 1.9, 0.10),  # D5
-        (1.65, 349.23, 2.1, 0.14),  # F4
-        (1.93, 440.00, 2.0, 0.13),  # A4
-        (2.21, 523.25, 1.9, 0.12),  # C5
-        (2.52, 659.25, 1.6, 0.10),  # E5
-        (2.90, 523.25, 1.3, 0.09),  # C5 (soft resolve)
-    ]
-    two_pi = 2.0 * math.pi
     for t0, freq, ndur, amp in notes:
         i0 = int(t0 * sr)
         i1 = min(n, int((t0 + ndur) * sr))
         for i in range(i0, i1):
             t = (i - i0) / float(sr)
-            # 부드러운 어택(25ms) + 지수 감쇠
-            att = min(1.0, t / 0.025)
-            dec = math.exp(-t * 1.9)
-            env = att * dec
-            # 기본음 + 2배음/3배음 아주 살짝 섞어 따뜻한 벨/피아노 음색
-            sig = (
-                math.sin(two_pi * freq * t)
-                + 0.24 * math.sin(two_pi * freq * 2.0 * t) * math.exp(-t * 3.5)
-                + 0.08 * math.sin(two_pi * freq * 3.0 * t) * math.exp(-t * 5.0)
-            )
-            buf[i] += sig * env * amp
-    # 끝부분 0.45s 부드러운 페이드아웃 + 노멀라이즈
-    fade_n = int(sr * 0.45)
+            att = min(1.0, t / att_s)
+            sig = 0.0
+            for mult, h_amp, h_dec in harmonics:
+                sig += h_amp * math.sin(two_pi * freq * mult * t) * math.exp(-t * h_dec)
+            buf[i] += sig * att * amp
+
+    fade_n = int(sr * 0.35)
     for k in range(fade_n):
         idx = n - fade_n + k
         if idx >= 0:
@@ -210,11 +298,17 @@ def _ensure_soft_bgm_wav():
     return wav_path
 
 
-def play_chime_async():
-    """따뜻하고 은은한 수업 전환 BGM(오르골/일렉트릭 피아노)을 비동기로 재생합니다."""
+def play_chime_async(sound_id="orgel", custom_path=""):
+    """선택한 수업 시작 알림음(또는 사용자 WAV 파일)을 비동기로 재생합니다."""
+    if sound_id == "mute":
+        return
+
     def _run():
         try:
-            wp = _ensure_soft_bgm_wav()
+            if sound_id == "custom" and custom_path and os.path.isfile(custom_path):
+                wp = custom_path
+            else:
+                wp = _synth_bell_wav(sound_id or "orgel")
             winsound.PlaySound(wp, winsound.SND_FILENAME | winsound.SND_ASYNC)
         except Exception:
             try:
@@ -1232,9 +1326,9 @@ class TimetableDdayForm(WF.Form):
 
         self.cmb_grade = WF.ComboBox()
         self.cmb_grade.DropDownStyle = WF.ComboBoxStyle.DropDownList
-        self.cmb_grade.Font = SD.Font("Malgun Gothic", 9.0)
+        self.cmb_grade.Font = SD.Font("Malgun Gothic", 8.8)
         self.cmb_grade.Location = SD.Point(0, 5)
-        self.cmb_grade.Size = SD.Size(70, 26)
+        self.cmb_grade.Size = SD.Size(62, 26)
         for g in range(1, 7):
             self.cmb_grade.Items.Add(f"{g}학년")
         self.cmb_grade.SelectedIndex = max(0, min(5, int(tt_data.get("grade", 3)) - 1))
@@ -1243,46 +1337,51 @@ class TimetableDdayForm(WF.Form):
 
         self.cmb_class = WF.ComboBox()
         self.cmb_class.DropDownStyle = WF.ComboBoxStyle.DropDownList
-        self.cmb_class.Font = SD.Font("Malgun Gothic", 9.0)
-        self.cmb_class.Location = SD.Point(76, 5)
-        self.cmb_class.Size = SD.Size(64, 26)
+        self.cmb_class.Font = SD.Font("Malgun Gothic", 8.8)
+        self.cmb_class.Location = SD.Point(65, 5)
+        self.cmb_class.Size = SD.Size(56, 26)
         for c in range(1, 16):
             self.cmb_class.Items.Add(f"{c}반")
         self.cmb_class.SelectedIndex = max(0, min(14, int(tt_data.get("class_nm", 1)) - 1))
         self.cmb_class.SelectedIndexChanged += self._on_grade_class_change
         bar.Controls.Add(self.cmb_class)
 
-        self.btn_fetch_tt = make_flat_button("NEIS 불러오기", "#10B981", "#FFFFFF", (96, 28), 8.5, True)
-        self.btn_fetch_tt.Location = SD.Point(144, 4)
+        self.btn_fetch_tt = make_flat_button("NEIS 불러오기", "#10B981", "#FFFFFF", (86, 28), 8.2, True)
+        self.btn_fetch_tt.Location = SD.Point(124, 4)
         self.btn_fetch_tt.Click += self._on_fetch_timetable
         bar.Controls.Add(self.btn_fetch_tt)
 
-        self.btn_ez_tt = make_flat_button("한글·엑셀", "#0EA5E9", "#FFFFFF", (82, 28), 8.4, True)
-        self.btn_ez_tt.Location = SD.Point(244, 4)
+        self.btn_ez_tt = make_flat_button("한글·엑셀", "#0EA5E9", "#FFFFFF", (68, 28), 8.2, True)
+        self.btn_ez_tt.Location = SD.Point(213, 4)
         self.btn_ez_tt.Click += self._on_import_ezedu_timetable
         bar.Controls.Add(self.btn_ez_tt)
 
-        self.btn_edit_times = make_flat_button("교시시간", "#F1F5F9", "#334155", (64, 28), 8.3, False, "#CBD5E1")
-        self.btn_edit_times.Location = SD.Point(332, 4)
+        self.btn_edit_times = make_flat_button("교시시간", "#F1F5F9", "#334155", (58, 28), 8.1, False, "#CBD5E1")
+        self.btn_edit_times.Location = SD.Point(284, 4)
         self.btn_edit_times.Click += self._on_edit_period_times
         bar.Controls.Add(self.btn_edit_times)
 
+        self.btn_bell_sound = make_flat_button("알림음", "#FEF3C7", "#B45309", (56, 28), 8.1, True, "#FCD34D")
+        self.btn_bell_sound.Location = SD.Point(345, 4)
+        self.btn_bell_sound.Click += self._on_pick_bell_sound
+        bar.Controls.Add(self.btn_bell_sound)
+
         self.chk_alert = WF.CheckBox()
         self.chk_alert.Text = "알림"
-        self.chk_alert.Font = SD.Font("Malgun Gothic", 8.4)
+        self.chk_alert.Font = SD.Font("Malgun Gothic", 8.3)
         self.chk_alert.ForeColor = c_hex("#334155")
         self.chk_alert.AutoSize = True
-        self.chk_alert.Location = SD.Point(400, 8)
+        self.chk_alert.Location = SD.Point(406, 8)
         self.chk_alert.Checked = bool(tt_data.get("alert_3min", True))
         self.chk_alert.CheckedChanged += self._on_alert_toggle
         bar.Controls.Add(self.chk_alert)
 
         self.chk_tv_alert = WF.CheckBox()
         self.chk_tv_alert.Text = "TV함께"
-        self.chk_tv_alert.Font = SD.Font("Malgun Gothic", 8.4)
+        self.chk_tv_alert.Font = SD.Font("Malgun Gothic", 8.3)
         self.chk_tv_alert.ForeColor = c_hex("#047857")
         self.chk_tv_alert.AutoSize = True
-        self.chk_tv_alert.Location = SD.Point(450, 8)
+        self.chk_tv_alert.Location = SD.Point(456, 8)
         self.chk_tv_alert.Checked = bool(tt_data.get("toast_on_tv", True))
         self.chk_tv_alert.CheckedChanged += self._on_tv_alert_toggle
         bar.Controls.Add(self.chk_tv_alert)
@@ -1823,6 +1922,104 @@ class TimetableDdayForm(WF.Form):
     def _on_tv_alert_toggle(self, s, e):
         self.manager.data["timetable"]["toast_on_tv"] = bool(self.chk_tv_alert.Checked)
         self.manager.save()
+
+    def _on_pick_bell_sound(self, s, e):
+        tt = self.manager.data["timetable"]
+        cur_id = tt.get("bell_sound", "orgel")
+        cur_custom = tt.get("bell_custom_path", "")
+
+        dlg = WF.Form()
+        dlg.Text = "수업 시작 알림음 선택"
+        dlg.Size = SD.Size(440, 420)
+        dlg.StartPosition = WF.FormStartPosition.CenterParent
+        dlg.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+        dlg.MaximizeBox = False
+        dlg.MinimizeBox = False
+        dlg.TopMost = True
+        dlg.BackColor = c_hex("#FFFFFF")
+
+        lbl = WF.Label()
+        lbl.Text = "원하는 알림음을 클릭하면 바로 미리듣기됩니다."
+        lbl.Font = SD.Font("Malgun Gothic", 9.0, SD.FontStyle.Bold)
+        lbl.ForeColor = c_hex("#0F172A")
+        lbl.Location = SD.Point(16, 14)
+        lbl.Size = SD.Size(400, 22)
+        dlg.Controls.Add(lbl)
+
+        state = {"id": cur_id, "custom": cur_custom}
+        radios = []
+        y = 44
+        for sid, name, desc in BELL_SOUND_OPTIONS:
+            rb = WF.RadioButton()
+            rb.Text = f"{name}  —  {desc}"
+            rb.Font = SD.Font("Malgun Gothic", 8.6)
+            rb.ForeColor = c_hex("#1E293B")
+            rb.Location = SD.Point(18, y)
+            rb.Size = SD.Size(396, 26)
+            rb.Checked = (sid == cur_id)
+
+            def _make_handler(sound_key, btn):
+                def _on_chk(sender, ev):
+                    if not btn.Checked:
+                        return
+                    state["id"] = sound_key
+                    if sound_key != "mute":
+                        play_chime_async(sound_key, state["custom"])
+                return _on_chk
+
+            rb.CheckedChanged += _make_handler(sid, rb)
+            dlg.Controls.Add(rb)
+            radios.append((sid, rb))
+            y += 28
+
+        lbl_path = WF.Label()
+        lbl_path.Text = f"선택된 WAV: {os.path.basename(cur_custom)}" if cur_custom else "내 음악 파일(.wav) 미선택"
+        lbl_path.Font = SD.Font("Malgun Gothic", 8.0)
+        lbl_path.ForeColor = c_hex("#64748B")
+        lbl_path.Location = SD.Point(18, y + 6)
+        lbl_path.Size = SD.Size(276, 20)
+        dlg.Controls.Add(lbl_path)
+
+        btn_pick = make_flat_button("WAV 파일 찾기", "#F1F5F9", "#334155", (108, 26), 8.2, True, "#CBD5E1")
+        btn_pick.Location = SD.Point(304, y + 2)
+
+        def _pick_wav(sender, ev):
+            ofd = WF.OpenFileDialog()
+            ofd.Title = "알림음으로 쓸 WAV 파일 선택"
+            ofd.Filter = "WAV 오디오 파일|*.wav|모든 파일|*.*"
+            if ofd.ShowDialog(dlg) == WF.DialogResult.OK:
+                state["custom"] = ofd.FileName
+                state["id"] = "custom"
+                lbl_path.Text = f"선택된 WAV: {os.path.basename(ofd.FileName)}"
+                for k, r in radios:
+                    if k == "custom":
+                        r.Checked = True
+                play_chime_async("custom", state["custom"])
+            ofd.Dispose()
+
+        btn_pick.Click += _pick_wav
+        dlg.Controls.Add(btn_pick)
+
+        btn_test = make_flat_button("다시 듣기", "#ECFDF5", "#047857", (92, 32), 8.8, True, "#A7F3D0")
+        btn_test.Location = SD.Point(18, y + 38)
+        btn_test.Click += lambda ss, ee: play_chime_async(state["id"], state["custom"])
+        dlg.Controls.Add(btn_test)
+
+        btn_ok = make_flat_button("저장하기", "#10B981", "#FFFFFF", (106, 32), 9.0, True)
+        btn_ok.Location = SD.Point(306, y + 38)
+
+        def _save_and_close(sender, ev):
+            tt["bell_sound"] = state["id"]
+            tt["bell_custom_path"] = state["custom"]
+            self.manager.save()
+            dlg.DialogResult = WF.DialogResult.OK
+            dlg.Close()
+
+        btn_ok.Click += _save_and_close
+        dlg.Controls.Add(btn_ok)
+
+        dlg.ShowDialog(self)
+        dlg.Dispose()
 
     def _on_fetch_timetable(self, s, e):
         grade = self.cmb_grade.SelectedIndex + 1
@@ -4957,7 +5154,11 @@ class ClassroomToolsManager:
 
     def _show_bell_toast(self, title, body, accent="#10B981", chime=True):
         if chime:
-            play_chime_async()
+            tt_cfg = self.data.get("timetable", {})
+            play_chime_async(
+                tt_cfg.get("bell_sound", "orgel"),
+                tt_cfg.get("bell_custom_path", ""),
+            )
         def _ui():
             try:
                 if self.toast_form is None or self.toast_form.IsDisposed:
