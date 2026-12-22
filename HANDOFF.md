@@ -6,7 +6,7 @@
 
 ## 1. 프로젝트 기본 정보
 - **앱 이름**: `쌤 데스크` (`SsaemDesk`)
-- **현재 버전**: `v7.6.1` (`auto_updater.py`의 `APP_VERSION` & `build/setup.iss`의 `AppVersion` 동기화 필수)
+- **현재 버전**: `v7.7` (`auto_updater.py`의 `APP_VERSION` & `build/setup.iss`의 `AppVersion` 동기화 필수)
 - **GitHub 자동 업데이트 저장소**: `ydh030346-sketch/ssamdesk` (Public, Releases에 `.exe` 업로드 시 자동 감지)
 - **사용자 실시간 데이터 경로**: `%APPDATA%\GoogleWidget\`
   - `config.json` (위젯 배치, 활성 기능 목록 `enabled_items`, 급식 학교코드, 자동 업데이트 설정)
@@ -27,6 +27,7 @@
 | `doc_toolkit.py` | Python | **문서·OCR·PDF·이미지·얼굴 모자이크·배경 제거 6종 도구 (Pure WinForms + PyMuPDF + WinRT OCR + YuNet/U2Net-P ONNX)**: ① 문서 일괄 변환(`.hwp/.hwpx/.docx/.xlsx/.pptx` → PDF/PNG, 네이티브 COM), ② 화면 드래그 캡처 & 클립보드 글자 추출(Windows 내장 OCR, `ko-KR`), ③ PDF 합치기·분할·페이지 추출·PNG 변환, ④ 이미지 포맷 변환(JPG/PNG/WEBP)·리사이즈·압축, ⑤ **보고서용 얼굴 자동 감지 & 모자이크**(YuNet ONNX, 클릭 ON/OFF 보정, 드래그 수동 추가, 모자이크/블러/스티커), ⑥ **AI 배경 제거(누끼)**(`tools/u2netp.onnx` AI 자동 누끼 + 흰/모서리 단색 투명화 + 체커보드 미리보기 + 여백 자르기 + 투명 PNG 복사/일괄 저장) |
 | `ezedu_sync.py` | Python | **이지에듀 & 투게더 연동 (외부 패키지 0개)**: 구글/투게더 `.ics` 파서 + 순수 파이썬 `.hwp`(HWP 5.0 OLE2)·`.hwpx`(OWPML ZIP)·`.xlsx`·`.csv` 표 추출기 (연간시간표·진도표·시수표 자동 인식) |
 | `sticky_memo.py` | Python | **바탕화면 메모 Pro**: 포스트잇 창(체크리스트, 제목줄 접기, `Ctrl+휠` 글자크기, 알람, 노션/캘린더 1클릭 전송, `Ctrl+V` 이미지 붙여넣기, 투명도/잠금, 벡터 압정, `Ctrl+Alt+M` 단축키), `MemoHomeForm`, 수업 모드 임시 숨김/복원 |
+| `cloud_sync.py` | Python | **집·직장 PC 양방향 자동 동기화 & ZIP 백업/복원**: 구글 드라이브·OneDrive 동기화 폴더 자동 연동(45초 폴링 + 저장 시 2.5초 디바운스 푸시 + 직전 백업 보관), 바탕화면 메모(+이미지)·시간표/교실도구·공통 앱 설정(좌표 제외)·노션 교무수첩 동기화, 원클릭 ZIP 백업/복원 |
 | `auto_updater.py` | Python | **하이브리드 자동 업데이터**: GitHub Releases(`ydh030346-sketch/ssamdesk`) + 로컬 공유 드라이브 폴더 동시 지원, PE 버전(`FileVersionInfo`) 및 태그 비교, 실시간 다운로드 진행률 바, `/SILENT` 무인 덮어설치 및 자동 재실행 |
 | `notion_client.py` / `smart_organizer.py` | Python | 노션 API 연동, 교무수첩 DB 6종 자동 검색·생성 |
 | `qrmaker_tool.py` | Python | `--qrmaker` 서브모드로 0.1초 즉시 실행되는 QR코드 생성기 (`--text-file <path>`로 알림장 등 여러 줄 텍스트 미리 채우기 지원) |

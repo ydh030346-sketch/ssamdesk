@@ -5004,6 +5004,8 @@ class ClassroomToolsManager:
             os.makedirs(self.data_dir, exist_ok=True)
             with open(self.data_path, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=2)
+            if getattr(self.app, "cloud_sync", None):
+                self.app.cloud_sync.notify_local_change()
         except Exception:
             pass
 

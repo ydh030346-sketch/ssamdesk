@@ -73,6 +73,11 @@ try:
 except Exception:
     doc_toolkit = None
 
+try:
+    import cloud_sync
+except Exception:
+    cloud_sync = None
+
 
 def get_resource_path(*parts):
     """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 리소스 경로를 정확히 찾습니다."""
@@ -1549,6 +1554,8 @@ class UnifiedDock:
             menu.Items.Add(item)
 
         add_item("⚙️ 쌤 데스크 맞춤 설정 (구글·노션·학교·기능 선택)", self.app.open_setup_wizard)
+        if getattr(self.app, "cloud_sync", None):
+            add_item("☁️ PC 간 데이터 동기화 · 백업/복원", self.app.cloud_sync.open_dialog)
         if self.app.updater:
             add_item("🔄 업데이트 확인 (GitHub · 공유폴더)", lambda: threading.Thread(target=self.app.updater.check_now, kwargs={"manual": True}, daemon=True).start())
         add_item(
@@ -4368,6 +4375,7 @@ class App:
         self.sticky_memo = sticky_memo.StickyMemoManager(self, DATA_DIR) if sticky_memo else None
         self.classroom_tools = classroom_tools.ClassroomToolsManager(self, DATA_DIR) if classroom_tools else None
         self.doc_toolkit = doc_toolkit.DocToolkitManager(self) if doc_toolkit else None
+        self.cloud_sync = cloud_sync.CloudSyncManager(self, DATA_DIR) if cloud_sync else None
         self.updater = auto_updater.SharedDriveAutoUpdater(self) if auto_updater else None
         self.class_mode = False
         self.tools = {k: ExternalToolRunner(self, k) for k in TOOL_ORDER}
@@ -4488,6 +4496,8 @@ class App:
 
     def schedule_save(self):
         self._save_at = time.time() + 0.8
+        if getattr(self, "cloud_sync", None):
+            self.cloud_sync.notify_local_change()
 
     def toggle_class_mode(self, *args):
         self.set_class_mode(not self.class_mode)
@@ -4613,6 +4623,10 @@ class App:
 
         items = [
             pystray.MenuItem("⚙️ 쌤 데스크 맞춤 설정", lambda: self.open_setup_wizard()),
+            pystray.MenuItem(
+                "☁️ PC 간 데이터 동기화 · 백업/복원",
+                lambda: self.cloud_sync.open_dialog() if self.cloud_sync else None,
+            ),
             pystray.MenuItem(
                 "🔄 업데이트 확인 (GitHub · 공유폴더)",
                 lambda: threading.Thread(target=self.updater.check_now, kwargs={"manual": True}, daemon=True).start() if self.updater else None,
@@ -4915,6 +4929,8 @@ class App:
         threading.Thread(target=self.messenger.run, daemon=True).start()
         if self.updater:
             self.updater.start()
+        if self.cloud_sync:
+            self.cloud_sync.start()
 
         # 새 PC(처음 설치 후 첫 실행)에서는 맞춤 설정 마법사를 자동으로 열어 안내합니다!
         if not self.cfg.get("setup_completed", False):

@@ -1827,8 +1827,19 @@ class StickyMemoManager:
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(self.store, f, ensure_ascii=False, indent=2)
                 os.replace(tmp, self.store_path)
+                if getattr(self.app, "cloud_sync", None):
+                    self.app.cloud_sync.notify_local_change()
             except Exception:
                 pass
+
+    def reload_from_disk(self):
+        """외부 동기화(cloud_sync)로 갱신된 sticky_memos.json을 다시 읽어 메모 홈을 갱신합니다."""
+        try:
+            self.store = self._load()
+            if self.home and not self.home.IsDisposed:
+                self.app.dock.ui(lambda: self.home.refresh_list())
+        except Exception:
+            pass
 
     def schedule_save(self):
         if getattr(self.app, "test_mode", False):
