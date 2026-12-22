@@ -78,6 +78,11 @@ try:
 except Exception:
     cloud_sync = None
 
+try:
+    import class_magic
+except Exception:
+    class_magic = None
+
 
 def get_resource_path(*parts):
     """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 리소스 경로를 정확히 찾습니다."""
@@ -116,9 +121,9 @@ CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snipp
 TOOL_ORDER = ["panseo", "capture", "qr"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "converter", "panseo", "capture", "qr",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "panseo", "capture", "qr",
 ]
-CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "panseo", "capture", "qr"]
+CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "panseo", "capture", "qr"]
 WIDGET_ORDER = WEB_WIDGET_ORDER  # 호환 유지
 
 WIDGETS = {
@@ -243,6 +248,16 @@ WIDGETS = {
         "hover_rgb": (15, 118, 110),
         "tint_rgb": (204, 251, 241),
         "icon": "notice.png",
+    },
+    "magic": {
+        "title": "교실 매직 5종 (소음 · 효과음 · 구슬병/신호등 · 유튜브 · 스포트라이트)",
+        "header_short": "교실 매직",
+        "short": "교실매직",
+        "is_class_magic": True,
+        "rgb": (124, 58, 237),
+        "hover_rgb": (109, 40, 217),
+        "tint_rgb": (245, 243, 255),
+        "icon": "magic.png",
     },
     "snippets": {
         "title": "상용구 클립보드",
@@ -620,10 +635,10 @@ def load_config():
                 cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
                 ei.insert(cap_at, "capture")
             cfg["enabled_items"] = ei
-        if prev_ver < 12 and isinstance(cfg.get("enabled_items"), list):
+        if prev_ver < 13 and isinstance(cfg.get("enabled_items"), list):
             ei = [k for k in cfg["enabled_items"] if k != "bakkum"]
             ins_at = (ei.index("picker") + 1) if "picker" in ei else len(ei)
-            for nk in ("seat", "notice"):
+            for nk in ("seat", "notice", "magic"):
                 if nk not in ei:
                     ei.insert(ins_at, nk)
                     ins_at += 1
@@ -638,7 +653,7 @@ def load_config():
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "snippets", "converter", "panseo", "capture", "qr"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "panseo", "capture", "qr"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -652,7 +667,7 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 12
+    cfg["unified_version"] = 13
     return cfg
 
 
@@ -1429,6 +1444,8 @@ class UnifiedDock:
                 self.app.classroom_tools.toggle_seat()
             elif ck == "notice" and self.app.classroom_tools:
                 self.app.classroom_tools.toggle_notice()
+            elif ck == "magic" and getattr(self.app, "class_magic", None):
+                self.app.class_magic.toggle()
             elif ck == "snippets" and self.app.classroom_tools:
                 self.app.classroom_tools.toggle_snippets()
             elif ck == "converter" and self.app.doc_toolkit:
@@ -1484,6 +1501,8 @@ class UnifiedDock:
                 open_states[ck] = self.app.classroom_tools.is_active(ck)
         if self.app.doc_toolkit:
             open_states["converter"] = self.app.doc_toolkit.is_active()
+        if getattr(self.app, "class_magic", None):
+            open_states["magic"] = self.app.class_magic.is_active()
         for tk_key, tool in self.app.tools.items():
             open_states[tk_key] = tool.is_active()
         meal_school = (self.app.cfg.get("widgets", {}).get("meal", {}).get("school_name") or "").strip()
@@ -4375,6 +4394,7 @@ class App:
         self.sticky_memo = sticky_memo.StickyMemoManager(self, DATA_DIR) if sticky_memo else None
         self.classroom_tools = classroom_tools.ClassroomToolsManager(self, DATA_DIR) if classroom_tools else None
         self.doc_toolkit = doc_toolkit.DocToolkitManager(self) if doc_toolkit else None
+        self.class_magic = class_magic.ClassMagicManager(self, DATA_DIR) if class_magic else None
         self.cloud_sync = cloud_sync.CloudSyncManager(self, DATA_DIR) if cloud_sync else None
         self.updater = auto_updater.SharedDriveAutoUpdater(self) if auto_updater else None
         self.class_mode = False
@@ -4490,6 +4510,8 @@ class App:
 
         if self.doc_toolkit and "converter" not in active:
             self.doc_toolkit.hide()
+        if getattr(self, "class_magic", None) and "magic" not in active:
+            self.class_magic.hide()
 
         self.dock.resize_and_redraw()
         self.refresh_tray(rebuild=True)
@@ -4543,6 +4565,8 @@ class App:
             self.classroom_tools.hide_all()
         if self.doc_toolkit:
             self.doc_toolkit.hide()
+        if getattr(self, "class_magic", None):
+            self.class_magic.hide()
 
     def _background(self):
         while True:
@@ -4700,6 +4724,12 @@ class App:
                         lambda: self.classroom_tools.toggle_snippets(),
                         checked=lambda item: self.classroom_tools.is_active("snippets"),
                     ))
+        if "magic" in active and getattr(self, "class_magic", None):
+            items.append(pystray.MenuItem(
+                "✨ 교실 매직 5종 (소음·효과음·구슬병·유튜브·스포트라이트)",
+                lambda: self.class_magic.toggle(),
+                checked=lambda item: self.class_magic.is_active(),
+            ))
         if "converter" in active and self.doc_toolkit:
             items.append(pystray.MenuItem(
                 "📄 문서 · OCR · PDF · 모자이크 · 누끼(배경제거)",

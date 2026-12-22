@@ -23,7 +23,7 @@ foreach ($m in $winrtModules) { $hidden += "--hidden-import"; $hidden += $m }
   --collect-all webview --collect-all clr_loader --collect-all pythonnet `
   --collect-all pystray --collect-all winrt_runtime --collect-all qrcode --collect-all pymupdf --collect-all onnxruntime `
   --hidden-import schedule --hidden-import qrmaker_tool `
-  --hidden-import notion_client --hidden-import smart_organizer --hidden-import sticky_memo --hidden-import classroom_tools --hidden-import auto_updater --hidden-import ezedu_sync --hidden-import doc_toolkit --hidden-import cloud_sync --hidden-import pymupdf --hidden-import onnxruntime `
+  --hidden-import notion_client --hidden-import smart_organizer --hidden-import sticky_memo --hidden-import classroom_tools --hidden-import auto_updater --hidden-import ezedu_sync --hidden-import doc_toolkit --hidden-import cloud_sync --hidden-import class_magic --hidden-import pymupdf --hidden-import onnxruntime `
   --hidden-import tkinter --hidden-import tkinter.ttk --hidden-import PIL._tkinter_finder `
   --add-data "$root\schedule.py;." `
   --add-data "$root\qrmaker_tool.py;." `
@@ -35,6 +35,7 @@ foreach ($m in $winrtModules) { $hidden += "--hidden-import"; $hidden += $m }
   --add-data "$root\ezedu_sync.py;." `
   --add-data "$root\doc_toolkit.py;." `
   --add-data "$root\cloud_sync.py;." `
+  --add-data "$root\class_magic.py;." `
   --add-data "$root\kakao_ui.html;." `
   --add-data "$root\setup_wizard.html;." `
   --add-data "$root\icons;icons" `
