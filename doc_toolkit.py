@@ -6,6 +6,7 @@
   Tab 3. PDF 도구       : PDF 합치기 · 페이지 추출/분할 · PDF → PNG 이미지 변환 (PyMuPDF)
   Tab 4. 이미지 도구    : PNG/JPG/WEBP 일괄 변환 · 크기 조절 · 교실 사진 용량 줄이기 (EXIF 회전 보정)
   Tab 5. 얼굴 모자이크  : YuNet 딥러닝 얼굴 자동 감지 · 클릭 ON/OFF 보정 · 드래그 수동 추가 · 일괄 저장/복사
+  Tab 6. 배경 제거      : U2Net-P AI 자동 누끼 · 흰/단색 배경 투명화 · 여백 자동 자르기 · 투명 PNG 복사/일괄 저장
 """
 
 import asyncio
@@ -473,6 +474,119 @@ def apply_face_mosaic(pil_img, regions, style="mosaic", strength="medium"):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# 1-C. U2Net-P AI 배경 제거(누끼) & 단색 배경 투명화 엔진 (onnxruntime + numpy)
+# ═══════════════════════════════════════════════════════════════════════════════
+_U2NET_SESSION = None
+_U2NET_LOCK = threading.Lock()
+
+
+def _find_u2net_model():
+    cands = []
+    if getattr(sys, "frozen", False):
+        if hasattr(sys, "_MEIPASS"):
+            cands.append(os.path.join(sys._MEIPASS, "tools", "u2netp.onnx"))
+        cands.append(os.path.join(os.path.dirname(sys.executable), "tools", "u2netp.onnx"))
+    cands.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "u2netp.onnx"))
+    for p in cands:
+        if os.path.exists(p):
+            return p
+    return cands[0]
+
+
+def _get_u2net_session():
+    global _U2NET_SESSION
+    if _U2NET_SESSION is not None:
+        return _U2NET_SESSION
+    with _U2NET_LOCK:
+        if _U2NET_SESSION is not None:
+            return _U2NET_SESSION
+        if ort is None or np is None:
+            raise RuntimeError("AI 배경 제거 엔진(onnxruntime/numpy)을 불러올 수 없습니다.")
+        model_path = _find_u2net_model()
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"배경 제거 모델 파일이 없습니다: {model_path}")
+        _U2NET_SESSION = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        return _U2NET_SESSION
+
+
+def remove_bg_ai_pil(pil_img, edge_mode="normal", trim=False):
+    """U2Net-P ONNX 모델로 인물·사물·일러스트의 배경을 자동 제거해 투명 RGBA PNG 이미지를 반환합니다."""
+    sess = _get_u2net_session()
+    orig = ImageOps.exif_transpose(pil_img).convert("RGBA")
+    ow, oh = orig.size
+
+    rgb = orig.convert("RGB").resize((320, 320), Image.LANCZOS)
+    arr = np.asarray(rgb, dtype=np.float32)
+    mx = float(arr.max())
+    if mx > 1e-6:
+        arr = arr / mx
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    arr = (arr - mean) / std
+    blob = np.transpose(arr, (2, 0, 1))[None, :, :, :]
+
+    inp_name = sess.get_inputs()[0].name
+    pred = sess.run(None, {inp_name: blob})[0][0, 0]
+    pmin, pmax = float(pred.min()), float(pred.max())
+    norm = (pred - pmin) / (pmax - pmin + 1e-6)
+
+    if edge_mode == "sharp":
+        norm = np.clip((norm - 0.35) / 0.30, 0.0, 1.0)
+    elif edge_mode == "soft":
+        norm = np.clip((norm - 0.10) / 0.80, 0.0, 1.0)
+    else:
+        norm = np.clip((norm - 0.20) / 0.60, 0.0, 1.0)
+
+    mask_u8 = (norm * 255.0).astype(np.uint8)
+    mask_pil = Image.fromarray(mask_u8, mode="L").resize((ow, oh), Image.LANCZOS)
+    out = orig.copy()
+    out.putalpha(mask_pil)
+    if trim:
+        bbox = out.getbbox()
+        if bbox:
+            out = out.crop(bbox)
+    return out
+
+
+def remove_bg_solid_pil(pil_img, mode="white", edge_mode="normal", trim=False):
+    """흰 배경 또는 모서리 단색 배경을 깔끔하게 투명화합니다 (도장·서명·로고·클립아트용)."""
+    orig = ImageOps.exif_transpose(pil_img).convert("RGBA")
+    arr = np.asarray(orig, dtype=np.float32)
+    rgb = arr[:, :, :3]
+    if mode == "corner":
+        h, w = rgb.shape[:2]
+        corners = np.array([rgb[0, 0], rgb[0, w - 1], rgb[h - 1, 0], rgb[h - 1, w - 1]], dtype=np.float32)
+        bg_col = np.median(corners, axis=0)
+    else:
+        bg_col = np.array([255.0, 255.0, 255.0], dtype=np.float32)
+
+    dist = np.sqrt(np.sum((rgb - bg_col) ** 2, axis=2))
+    tol = {"sharp": 52.0, "normal": 38.0, "soft": 26.0}.get(edge_mode, 38.0)
+    feather = 18.0
+    alpha = np.clip((dist - tol) / feather, 0.0, 1.0) * 255.0
+    orig_a = arr[:, :, 3]
+    final_a = np.minimum(orig_a, alpha).astype(np.uint8)
+
+    out = orig.copy()
+    out.putalpha(Image.fromarray(final_a, mode="L"))
+    if trim:
+        bbox = out.getbbox()
+        if bbox:
+            out = out.crop(bbox)
+    return out
+
+
+def _make_checkerboard(w, h, cell=10):
+    """투명 배경 미리보기용 체커보드 RGB 이미지를 생성합니다."""
+    if np is not None:
+        yy, xx = np.indices((h, w))
+        chk = (((xx // cell) + (yy // cell)) % 2).astype(np.uint8)
+        arr = np.where(chk[:, :, None] == 0, 238, 206).astype(np.uint8)
+        return Image.fromarray(np.repeat(arr, 3, axis=2), mode="RGB")
+    return Image.new("RGB", (w, h), (226, 232, 240))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # 2. 전체 화면 드래그 영역 캡처 오버레이 (ScreenSnipForm)
 # ═══════════════════════════════════════════════════════════════════════════════
 class ScreenSnipForm(WF.Form):
@@ -574,7 +688,7 @@ class DocToolkitForm(WF.Form):
         self.TopMost = True
         self.BackColor = c_hex("#FFFFFF")
         self.DoubleBuffered = True
-        self.Size = SD.Size(640, 580)
+        self.Size = SD.Size(680, 580)
 
         wa = WF.Screen.PrimaryScreen.WorkingArea
         self.Location = SD.Point(wa.Right - self.Width - 90, wa.Top + 85)
@@ -594,8 +708,8 @@ class DocToolkitForm(WF.Form):
         self.hdr.BackColor = c_hex("#F0F9FF")
 
         self.lbl_title = WF.Label()
-        self.lbl_title.Text = "문서 · 캡처(OCR) · PDF · 이미지 · 얼굴 모자이크"
-        self.lbl_title.Font = SD.Font("Malgun Gothic", 10.2, SD.FontStyle.Bold)
+        self.lbl_title.Text = "문서 · OCR · PDF · 이미지 · 얼굴 모자이크 · 배경 제거"
+        self.lbl_title.Font = SD.Font("Malgun Gothic", 10.0, SD.FontStyle.Bold)
         self.lbl_title.ForeColor = c_hex("#0C4A6E")
         self.lbl_title.AutoSize = True
         self.lbl_title.Location = SD.Point(14, 11)
@@ -613,7 +727,7 @@ class DocToolkitForm(WF.Form):
         attach_magnetic_drag(self, (self.hdr, self.lbl_title))
         self.Controls.Add(self.hdr)
 
-        # ── 5개 탭 바 ──
+        # ── 6개 탭 바 ──
         self.tab_bar = WF.Panel()
         self.tab_bar.Location = SD.Point(14, 52)
         self.tab_bar.Size = SD.Size(self.Width - 28, 34)
@@ -627,11 +741,12 @@ class DocToolkitForm(WF.Form):
             ("pdf", "PDF 도구"),
             ("img", "이미지 도구"),
             ("face", "얼굴 모자이크"),
+            ("bg", "배경 제거"),
         ]
-        tw = (self.tab_bar.Width - 18) // 5
+        tw = (self.tab_bar.Width - 21) // 6
         for idx, (key, title) in enumerate(specs):
             b = make_flat_button(title, "#0284C7" if idx == 0 else "#F1F5F9",
-                                 "#FFFFFF" if idx == 0 else "#475569", (tw, 28), 8.8, idx == 0)
+                                 "#FFFFFF" if idx == 0 else "#475569", (tw, 28), 8.6, idx == 0)
             b.Location = SD.Point(3 + idx * (tw + 3), 3)
             b.Click += (lambda k: (lambda s, e: self._switch_tab(k)))(key)
             self.tab_bar.Controls.Add(b)
@@ -652,6 +767,7 @@ class DocToolkitForm(WF.Form):
         self._build_pdf_tab(self._tab_panels["pdf"])
         self._build_img_tab(self._tab_panels["img"])
         self._build_face_tab(self._tab_panels["face"])
+        self._build_bg_tab(self._tab_panels["bg"])
 
         # ── 하단 상태 바 + 폴더 열기 ──
         self.status_bar = WF.Panel()
@@ -1534,6 +1650,262 @@ class DocToolkitForm(WF.Form):
                 self._set_status(f"일괄 저장 오류: {ex}")
             finally:
                 self.app.dock.ui(lambda: setattr(self.btn_face_go, "Enabled", True))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+
+    # ── TAB 6: AI 배경 제거 (누끼 · 투명 PNG) ─────────────────────────────────
+    def _build_bg_tab(self, pnl):
+        self._bg_files = []
+        self._bg_cache = {}       # (path, mode, edge, trim) -> RGBA PIL
+        self._bg_cur_path = None
+        self._bg_cur_rgba = None
+
+        lbl = WF.Label()
+        lbl.Text = "사진·일러스트·도장의 배경을 자동으로 제거해 투명 PNG로 만듭니다. (드래그 앤 드롭 지원)"
+        lbl.Font = SD.Font("Malgun Gothic", 8.5)
+        lbl.ForeColor = c_hex("#475569")
+        lbl.Location = SD.Point(0, 2)
+        lbl.Size = SD.Size(650, 20)
+        pnl.Controls.Add(lbl)
+
+        self.lb_bg = WF.ListBox()
+        self.lb_bg.Location = SD.Point(0, 26)
+        self.lb_bg.Size = SD.Size(186, 270)
+        self.lb_bg.Font = SD.Font("Malgun Gothic", 8.6)
+        self.lb_bg.BorderStyle = WF.BorderStyle.FixedSingle
+        self.lb_bg.HorizontalScrollbar = True
+        self.lb_bg.AllowDrop = True
+        self.lb_bg.DragEnter += self._face_on_drag_enter
+        self.lb_bg.DragDrop += self._bg_on_drop
+        self.lb_bg.SelectedIndexChanged += self._bg_on_select
+        pnl.Controls.Add(self.lb_bg)
+
+        b_add = make_flat_button("+ 이미지 추가", "#F8FAFC", "#0F172A", (112, 28), 8.4, True, "#CBD5E1")
+        b_add.Location = SD.Point(0, 302)
+        b_add.Click += self._bg_add_files
+        pnl.Controls.Add(b_add)
+
+        b_clr = make_flat_button("비우기", "#F1F5F9", "#64748B", (68, 28), 8.4, False, "#CBD5E1")
+        b_clr.Location = SD.Point(118, 302)
+        b_clr.Click += self._bg_clear
+        pnl.Controls.Add(b_clr)
+
+        self.pic_bg = WF.PictureBox()
+        self.pic_bg.Location = SD.Point(196, 26)
+        self.pic_bg.Size = SD.Size(456, 304)
+        self.pic_bg.BackColor = c_hex("#E2E8F0")
+        self.pic_bg.BorderStyle = WF.BorderStyle.FixedSingle
+        self.pic_bg.AllowDrop = True
+        self.pic_bg.DragEnter += self._face_on_drag_enter
+        self.pic_bg.DragDrop += self._bg_on_drop
+        self.pic_bg.Paint += self._bg_on_paint
+        pnl.Controls.Add(self.pic_bg)
+
+        self.cmb_bg_mode = WF.ComboBox()
+        self.cmb_bg_mode.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_bg_mode.Font = SD.Font("Malgun Gothic", 8.5)
+        self.cmb_bg_mode.Location = SD.Point(0, 338)
+        self.cmb_bg_mode.Size = SD.Size(186, 24)
+        for it in ("AI 자동 누끼 (인물·사물)", "흰 배경 투명하게 (도장·로고)", "모서리 배경색 투명하게"):
+            self.cmb_bg_mode.Items.Add(it)
+        self.cmb_bg_mode.SelectedIndex = 0
+        self.cmb_bg_mode.SelectedIndexChanged += lambda s, e: self._bg_process_current()
+        pnl.Controls.Add(self.cmb_bg_mode)
+
+        self.cmb_bg_edge = WF.ComboBox()
+        self.cmb_bg_edge.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_bg_edge.Font = SD.Font("Malgun Gothic", 8.5)
+        self.cmb_bg_edge.Location = SD.Point(194, 338)
+        self.cmb_bg_edge.Size = SD.Size(112, 24)
+        for it in ("테두리 보통", "테두리 선명", "테두리 부드럽게"):
+            self.cmb_bg_edge.Items.Add(it)
+        self.cmb_bg_edge.SelectedIndex = 0
+        self.cmb_bg_edge.SelectedIndexChanged += lambda s, e: self._bg_process_current()
+        pnl.Controls.Add(self.cmb_bg_edge)
+
+        self.chk_bg_trim = WF.CheckBox()
+        self.chk_bg_trim.Text = "여백 자르기"
+        self.chk_bg_trim.Font = SD.Font("Malgun Gothic", 8.4)
+        self.chk_bg_trim.ForeColor = c_hex("#334155")
+        self.chk_bg_trim.AutoSize = True
+        self.chk_bg_trim.Location = SD.Point(314, 340)
+        self.chk_bg_trim.Checked = False
+        self.chk_bg_trim.CheckedChanged += lambda s, e: self._bg_process_current()
+        pnl.Controls.Add(self.chk_bg_trim)
+
+        b_copy = make_flat_button("현재 누끼 복사 (투명 PNG)", "#E0F2FE", "#0369A1", (240, 26), 8.6, True, "#7DD3FC")
+        b_copy.Location = SD.Point(412, 337)
+        b_copy.Click += self._bg_copy_current
+        pnl.Controls.Add(b_copy)
+
+        self.btn_bg_go = make_flat_button("전체 이미지 일괄 배경 제거 저장 (_nobg.png)", "#0284C7", "#FFFFFF", (652, 38), 10.0, True)
+        self.btn_bg_go.Location = SD.Point(0, 372)
+        self.btn_bg_go.Click += self._bg_run_batch_save
+        pnl.Controls.Add(self.btn_bg_go)
+
+    def _bg_opts(self):
+        mode = ["ai", "white", "corner"][max(0, self.cmb_bg_mode.SelectedIndex)]
+        edge = ["normal", "sharp", "soft"][max(0, self.cmb_bg_edge.SelectedIndex)]
+        trim = bool(self.chk_bg_trim.Checked)
+        return mode, edge, trim
+
+    def _bg_run_one(self, pil_img, mode, edge, trim):
+        if mode == "ai":
+            return remove_bg_ai_pil(pil_img, edge_mode=edge, trim=trim)
+        return remove_bg_solid_pil(pil_img, mode=mode, edge_mode=edge, trim=trim)
+
+    def _bg_add_paths(self, paths):
+        exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        added = 0
+        for p in paths:
+            if os.path.isfile(p) and os.path.splitext(p)[1].lower() in exts:
+                if p not in self._bg_files:
+                    self._bg_files.append(p)
+                    self.lb_bg.Items.Add(os.path.basename(p))
+                    added += 1
+        if added > 0 and self.lb_bg.SelectedIndex < 0:
+            self.lb_bg.SelectedIndex = 0
+
+    def _bg_on_drop(self, s, e):
+        if e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+            self._bg_add_paths(list(e.Data.GetData(WF.DataFormats.FileDrop)))
+
+    def _bg_add_files(self, s, e):
+        ofd = WF.OpenFileDialog()
+        ofd.Multiselect = True
+        ofd.Filter = "이미지 파일|*.png;*.jpg;*.jpeg;*.webp;*.bmp|모든 파일|*.*"
+        if ofd.ShowDialog(self) == WF.DialogResult.OK:
+            self._bg_add_paths(list(ofd.FileNames))
+        ofd.Dispose()
+
+    def _bg_clear(self, s, e):
+        self._bg_files.clear()
+        self._bg_cache.clear()
+        self._bg_cur_path = None
+        self._bg_cur_rgba = None
+        self.lb_bg.Items.Clear()
+        self.pic_bg.Invalidate()
+        self._set_status("이미지 목록을 비웠습니다.")
+
+    def _bg_on_select(self, s, e):
+        idx = self.lb_bg.SelectedIndex
+        if idx < 0 or idx >= len(self._bg_files):
+            return
+        self._bg_cur_path = self._bg_files[idx]
+        self._bg_process_current()
+
+    def _bg_process_current(self):
+        path = self._bg_cur_path
+        if not path:
+            return
+        mode, edge, trim = self._bg_opts()
+        ckey = (path, mode, edge, trim)
+        if ckey in self._bg_cache:
+            self._bg_cur_rgba = self._bg_cache[ckey]
+            self.pic_bg.Invalidate()
+            return
+        self._set_status(f"배경 제거 처리 중... ({os.path.basename(path)})")
+
+        def _worker():
+            try:
+                pil = Image.open(path)
+                res = self._bg_run_one(pil, mode, edge, trim)
+                self._bg_cache[ckey] = res
+
+                def _done():
+                    if self._bg_cur_path == path:
+                        self._bg_cur_rgba = res
+                        self.pic_bg.Invalidate()
+                    w, h = res.size
+                    self._set_status(f"✓ 배경 제거 완료: {os.path.basename(path)} ({w}×{h} 투명 PNG)")
+
+                self.app.dock.ui(_done)
+            except Exception as ex:
+                self._set_status(f"배경 제거 오류: {ex}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _bg_on_paint(self, s, e):
+        g = e.Graphics
+        pw, ph = self.pic_bg.ClientSize.Width, self.pic_bg.ClientSize.Height
+        if self._bg_cur_rgba is None:
+            br = SD.SolidBrush(c_hex("#64748B"))
+            sf = SD.StringFormat()
+            sf.Alignment = SD.StringAlignment.Center
+            sf.LineAlignment = SD.StringAlignment.Center
+            g.DrawString("이미지를 드래그 앤 드롭하거나\n[+ 이미지 추가]를 눌러주세요",
+                         SD.Font("Malgun Gothic", 9.5), br, SD.RectangleF(0, 0, pw, ph), sf)
+            br.Dispose()
+            sf.Dispose()
+            return
+
+        ow, oh = self._bg_cur_rgba.size
+        scale = min((pw - 12) / max(1, ow), (ph - 12) / max(1, oh))
+        dw = max(1, int(round(ow * scale)))
+        dh = max(1, int(round(oh * scale)))
+        ox = (pw - dw) // 2
+        oy = (ph - dh) // 2
+
+        chk = _make_checkerboard(dw, dh, cell=10).convert("RGBA")
+        fg = self._bg_cur_rgba.resize((dw, dh), Image.LANCZOS)
+        comp = Image.alpha_composite(chk, fg).convert("RGB")
+
+        buf = io.BytesIO()
+        comp.save(buf, format="PNG")
+        from System.IO import MemoryStream
+        ms = MemoryStream(buf.getvalue())
+        net_img = SD.Image.FromStream(ms)
+        g.DrawImage(net_img, ox, oy, dw, dh)
+        net_img.Dispose()
+        ms.Dispose()
+
+    def _bg_copy_current(self, s, e):
+        if self._bg_cur_rgba is None:
+            self._set_status("먼저 이미지를 선택해 주세요.")
+            return
+        buf = io.BytesIO()
+        self._bg_cur_rgba.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        from System.IO import MemoryStream
+        ms_png = MemoryStream(png_bytes)
+        ms_bmp = MemoryStream(png_bytes)
+        net_img = SD.Image.FromStream(ms_bmp)
+        data = WF.DataObject()
+        data.SetData("PNG", False, ms_png)
+        data.SetImage(net_img)
+        WF.Clipboard.SetDataObject(data, True)
+        net_img.Dispose()
+        self._set_status("✓ 투명 배경 PNG를 클립보드에 복사했습니다! (PPT·한글·미리캔버스에서 Ctrl+V)")
+
+    def _bg_run_batch_save(self, s, e):
+        if not self._bg_files:
+            self._bg_add_files(s, e)
+            return
+        files = list(self._bg_files)
+        mode, edge, trim = self._bg_opts()
+        out_dir = os.path.join(os.path.dirname(files[0]), "쌤데스크_배경제거")
+        os.makedirs(out_dir, exist_ok=True)
+        self.btn_bg_go.Enabled = False
+        self._set_status(f"이미지 {len(files)}장 배경 제거 중...")
+
+        def _worker():
+            try:
+                for idx, fp in enumerate(files, 1):
+                    self._set_status(f"[{idx}/{len(files)}] 배경 제거 중: {os.path.basename(fp)}")
+                    ckey = (fp, mode, edge, trim)
+                    res = self._bg_cache.get(ckey)
+                    if res is None:
+                        res = self._bg_run_one(Image.open(fp), mode, edge, trim)
+                        self._bg_cache[ckey] = res
+                    stem = os.path.splitext(os.path.basename(fp))[0]
+                    out_p = os.path.join(out_dir, f"{stem}_nobg.png")
+                    res.save(out_p, format="PNG")
+                self._set_status(f"✓ {len(files)}장 투명 배경 PNG 저장 완료!", out_dir)
+            except Exception as ex:
+                self._set_status(f"일괄 저장 오류: {ex}")
+            finally:
+                self.app.dock.ui(lambda: setattr(self.btn_bg_go, "Enabled", True))
 
         threading.Thread(target=_worker, daemon=True).start()
 
