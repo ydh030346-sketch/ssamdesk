@@ -1269,28 +1269,33 @@ class TimetableDdayForm(WF.Form):
 
         self.chk_alert = WF.CheckBox()
         self.chk_alert.Text = "알림"
-        self.chk_alert.Font = SD.Font("Malgun Gothic", 8.5)
+        self.chk_alert.Font = SD.Font("Malgun Gothic", 8.4)
         self.chk_alert.ForeColor = c_hex("#334155")
         self.chk_alert.AutoSize = True
-        self.chk_alert.Location = SD.Point(402, 8)
+        self.chk_alert.Location = SD.Point(400, 8)
         self.chk_alert.Checked = bool(tt_data.get("alert_3min", True))
         self.chk_alert.CheckedChanged += self._on_alert_toggle
         bar.Controls.Add(self.chk_alert)
 
-        self.btn_preview_toast = make_flat_button("미리보기", "#ECFDF5", "#047857", (58, 26), 8.0, True, "#A7F3D0")
-        self.btn_preview_toast.Location = SD.Point(454, 5)
+        self.chk_tv_alert = WF.CheckBox()
+        self.chk_tv_alert.Text = "TV함께"
+        self.chk_tv_alert.Font = SD.Font("Malgun Gothic", 8.4)
+        self.chk_tv_alert.ForeColor = c_hex("#047857")
+        self.chk_tv_alert.AutoSize = True
+        self.chk_tv_alert.Location = SD.Point(450, 8)
+        self.chk_tv_alert.Checked = bool(tt_data.get("toast_on_tv", True))
+        self.chk_tv_alert.CheckedChanged += self._on_tv_alert_toggle
+        bar.Controls.Add(self.chk_tv_alert)
+
+        self.btn_preview_toast = make_flat_button("미리보기", "#ECFDF5", "#047857", (62, 26), 8.0, True, "#A7F3D0")
+        self.btn_preview_toast.Location = SD.Point(536, 5)
         self.btn_preview_toast.Click += lambda s, e: self.manager._show_bell_toast(
             "3분 후 3교시 시작 (10:40)", "다음 수업: [수학]  (미리보기)", accent="#10B981", chime=True
         )
         bar.Controls.Add(self.btn_preview_toast)
 
         self.lbl_tt_status = WF.Label()
-        self.lbl_tt_status.Text = "칸 클릭 수정"
-        self.lbl_tt_status.Font = SD.Font("Malgun Gothic", 7.8)
-        self.lbl_tt_status.ForeColor = c_hex("#64748B")
-        self.lbl_tt_status.TextAlign = SD.ContentAlignment.MiddleRight
-        self.lbl_tt_status.Location = SD.Point(516, 8)
-        self.lbl_tt_status.Size = SD.Size(84, 20)
+        self.lbl_tt_status.Visible = False
         bar.Controls.Add(self.lbl_tt_status)
 
         self.pnl_tt.Controls.Add(bar)
@@ -1813,6 +1818,10 @@ class TimetableDdayForm(WF.Form):
 
     def _on_alert_toggle(self, s, e):
         self.manager.data["timetable"]["alert_3min"] = bool(self.chk_alert.Checked)
+        self.manager.save()
+
+    def _on_tv_alert_toggle(self, s, e):
+        self.manager.data["timetable"]["toast_on_tv"] = bool(self.chk_tv_alert.Checked)
         self.manager.save()
 
     def _on_fetch_timetable(self, s, e):
@@ -3626,8 +3635,9 @@ SW_SHOWNOACTIVATE = 4
 class ClassBellToastForm(WF.Form):
     """포커스를 빼앗지 않고 우하단에 은은하게 페이드 인/아웃되는 수업/쉬는시간 알림 카드."""
 
-    def __init__(self):
+    def __init__(self, on_dismiss=None):
         super().__init__()
+        self._on_dismiss = on_dismiss
         self.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
         self.ShowInTaskbar = False
         self.TopMost = True
@@ -3645,13 +3655,21 @@ class ClassBellToastForm(WF.Form):
         self._tick_count = 0
 
         self.Paint += self._on_paint
-        self.Click += lambda s, e: self._start_fade_out()
+        self.Click += self._on_clicked
 
         self._timer = WF.Timer()
         self._timer.Interval = 40
         self._timer.Tick += self._on_tick
 
-    def show_toast(self, title, body, accent="#10B981", hold_ms=7500):
+    def _on_clicked(self, s, e):
+        self._start_fade_out()
+        if self._on_dismiss:
+            try:
+                self._on_dismiss()
+            except Exception:
+                pass
+
+    def show_toast(self, title, body, accent="#10B981", hold_ms=7500, screen=None):
         self._title = title
         self._body = body
         self._accent = accent
@@ -3659,7 +3677,8 @@ class ClassBellToastForm(WF.Form):
         self._phase = "in"
         self._tick_count = 0
         try:
-            wa = WF.Screen.PrimaryScreen.WorkingArea
+            scr = screen if screen is not None else WF.Screen.PrimaryScreen
+            wa = scr.WorkingArea
             tw = max(640, int(wa.Width * 0.52))
             th = max(320, int(wa.Height * 0.42))
             self.Size = SD.Size(tw, th)
@@ -4696,6 +4715,7 @@ class ClassroomToolsManager:
         self.notice_form = None
         self.tv_notice_form = None
         self.toast_form = None
+        self.toast_tv_form = None
         self._capture_overlay = None
         self._last_alerted_key = None
         self._alerted_keys = set()
@@ -4927,14 +4947,31 @@ class ClassroomToolsManager:
             except Exception:
                 pass
 
+    def _dismiss_all_toasts(self):
+        for tf in (self.toast_form, self.toast_tv_form):
+            try:
+                if tf is not None and not tf.IsDisposed and tf.Visible:
+                    tf._start_fade_out()
+            except Exception:
+                pass
+
     def _show_bell_toast(self, title, body, accent="#10B981", chime=True):
         if chime:
             play_chime_async()
         def _ui():
             try:
                 if self.toast_form is None or self.toast_form.IsDisposed:
-                    self.toast_form = ClassBellToastForm()
-                self.toast_form.show_toast(title, body, accent=accent)
+                    self.toast_form = ClassBellToastForm(on_dismiss=self._dismiss_all_toasts)
+                pri = WF.Screen.PrimaryScreen
+                self.toast_form.show_toast(title, body, accent=accent, screen=pri)
+
+                tt = self.data.get("timetable", {})
+                if tt.get("toast_on_tv", True):
+                    tv_scr, _, total = pick_tv_screen(tt.get("tv_monitor_index"))
+                    if total >= 2 and tv_scr is not None and tv_scr.DeviceName != pri.DeviceName:
+                        if self.toast_tv_form is None or self.toast_tv_form.IsDisposed:
+                            self.toast_tv_form = ClassBellToastForm(on_dismiss=self._dismiss_all_toasts)
+                        self.toast_tv_form.show_toast(title, body, accent=accent, screen=tv_scr)
             except Exception:
                 pass
         if hasattr(self.app, "dock") and self.app.dock:
@@ -5155,7 +5192,7 @@ class ClassroomToolsManager:
                 self.timer_form, self.timetable_form, self.tv_timetable_form,
                 self.snippets_form, self.picker_form, self.seat_form,
                 self.tv_seat_form, self.tv_scoreboard_form, self.notice_form,
-                self.tv_notice_form, self.toast_form,
+                self.tv_notice_form, self.toast_form, self.toast_tv_form,
             ):
                 if f and not f.IsDisposed:
                     try:
