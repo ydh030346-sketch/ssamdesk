@@ -21,9 +21,9 @@ foreach ($m in $winrtModules) { $hidden += "--hidden-import"; $hidden += $m }
   --icon "$PSScriptRoot\icon.ico" `
   --distpath "$PSScriptRoot\dist" --workpath "$PSScriptRoot\work" --specpath "$PSScriptRoot" `
   --collect-all webview --collect-all clr_loader --collect-all pythonnet `
-  --collect-all pystray --collect-all winrt_runtime --collect-all qrcode --collect-all pymupdf `
+  --collect-all pystray --collect-all winrt_runtime --collect-all qrcode --collect-all pymupdf --collect-all onnxruntime `
   --hidden-import schedule --hidden-import qrmaker_tool `
-  --hidden-import notion_client --hidden-import smart_organizer --hidden-import sticky_memo --hidden-import classroom_tools --hidden-import auto_updater --hidden-import ezedu_sync --hidden-import doc_toolkit --hidden-import pymupdf `
+  --hidden-import notion_client --hidden-import smart_organizer --hidden-import sticky_memo --hidden-import classroom_tools --hidden-import auto_updater --hidden-import ezedu_sync --hidden-import doc_toolkit --hidden-import pymupdf --hidden-import onnxruntime `
   --hidden-import tkinter --hidden-import tkinter.ttk --hidden-import PIL._tkinter_finder `
   --add-data "$root\schedule.py;." `
   --add-data "$root\qrmaker_tool.py;." `

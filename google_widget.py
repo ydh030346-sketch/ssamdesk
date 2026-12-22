@@ -250,9 +250,9 @@ WIDGETS = {
         "icon": "snippets.png",
     },
     "converter": {
-        "title": "문서 · 캡처(OCR) · PDF · 이미지 변환기",
-        "header_short": "문서·OCR 변환",
-        "short": "변환기",
+        "title": "문서 · OCR · PDF · 이미지 · 얼굴 모자이크",
+        "header_short": "변환·모자이크",
+        "short": "변환·모자이크",
         "is_doc_toolkit": True,
         "rgb": (2, 132, 199),
         "hover_rgb": (3, 105, 161),
@@ -4688,7 +4688,7 @@ class App:
                     ))
         if "converter" in active and self.doc_toolkit:
             items.append(pystray.MenuItem(
-                "📄 문서 · 캡처(OCR) · PDF · 이미지 변환기",
+                "📄 문서 · OCR · PDF · 이미지 · 얼굴 모자이크",
                 lambda: self.doc_toolkit.toggle(),
                 checked=lambda item: self.doc_toolkit.is_active(),
             ))

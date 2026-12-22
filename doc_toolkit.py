@@ -5,6 +5,7 @@
   Tab 2. 화면 캡처·OCR  : 드래그 영역 캡처 + 클립보드 이미지 → Windows 내장 한글/영어 OCR 즉시 추출
   Tab 3. PDF 도구       : PDF 합치기 · 페이지 추출/분할 · PDF → PNG 이미지 변환 (PyMuPDF)
   Tab 4. 이미지 도구    : PNG/JPG/WEBP 일괄 변환 · 크기 조절 · 교실 사진 용량 줄이기 (EXIF 회전 보정)
+  Tab 5. 얼굴 모자이크  : YuNet 딥러닝 얼굴 자동 감지 · 클릭 ON/OFF 보정 · 드래그 수동 추가 · 일괄 저장/복사
 """
 
 import asyncio
@@ -13,11 +14,22 @@ import datetime
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
-from PIL import Image, ImageGrab, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageGrab, ImageOps
+
+try:
+    import numpy as np
+except Exception:
+    np = None
+
+try:
+    import onnxruntime as ort
+except Exception:
+    ort = None
 
 import clr
 clr.AddReference("System.Windows.Forms")
@@ -278,6 +290,189 @@ def run_windows_ocr_pil(pil_img):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# 1-B. YuNet 딥러닝 얼굴 자동 감지 & 모자이크 엔진 (onnxruntime + numpy + Pillow)
+# ═══════════════════════════════════════════════════════════════════════════════
+_YUNET_SESSION = None
+_YUNET_LOCK = threading.Lock()
+
+
+def _find_yunet_model():
+    cands = []
+    if getattr(sys, "frozen", False):
+        if hasattr(sys, "_MEIPASS"):
+            cands.append(os.path.join(sys._MEIPASS, "tools", "face_detection_yunet_2023mar.onnx"))
+        cands.append(os.path.join(os.path.dirname(sys.executable), "tools", "face_detection_yunet_2023mar.onnx"))
+    cands.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "face_detection_yunet_2023mar.onnx"))
+    for p in cands:
+        if os.path.exists(p):
+            return p
+    return cands[0]
+
+
+def _get_yunet_session():
+    global _YUNET_SESSION
+    if _YUNET_SESSION is not None:
+        return _YUNET_SESSION
+    with _YUNET_LOCK:
+        if _YUNET_SESSION is not None:
+            return _YUNET_SESSION
+        if ort is None or np is None:
+            raise RuntimeError("얼굴 감지 엔진(onnxruntime/numpy)을 불러올 수 없습니다.")
+        model_path = _find_yunet_model()
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"얼굴 감지 모델 파일이 없습니다: {model_path}")
+        _YUNET_SESSION = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        return _YUNET_SESSION
+
+
+def _nms_boxes(boxes, scores, iou_thresh=0.35):
+    if len(boxes) == 0:
+        return []
+    x1 = boxes[:, 0]
+    y1 = boxes[:, 1]
+    x2 = boxes[:, 2]
+    y2 = boxes[:, 3]
+    areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+    order = scores.argsort()[::-1]
+    keep = []
+    while order.size > 0:
+        i = int(order[0])
+        keep.append(i)
+        if order.size == 1:
+            break
+        xx1 = np.maximum(x1[i], x1[order[1:]])
+        yy1 = np.maximum(y1[i], y1[order[1:]])
+        xx2 = np.minimum(x2[i], x2[order[1:]])
+        yy2 = np.minimum(y2[i], y2[order[1:]])
+        inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-6)
+        order = order[1:][iou <= iou_thresh]
+    return keep
+
+
+def detect_faces_pil(pil_img, score_thresh=0.50, nms_thresh=0.35, pad_ratio=0.14):
+    """YuNet ONNX 모델로 PIL 이미지에서 모든 얼굴을 감지해 [{"box":[x1,y1,x2,y2], "enabled":True, "score":float}] 반환."""
+    sess = _get_yunet_session()
+    img = ImageOps.exif_transpose(pil_img).convert("RGB")
+    orig_w, orig_h = img.size
+    inp_size = 640
+    scale = min(inp_size / max(1, orig_w), inp_size / max(1, orig_h))
+    rw = max(1, int(round(orig_w * scale)))
+    rh = max(1, int(round(orig_h * scale)))
+    resized = img.resize((rw, rh), Image.LANCZOS)
+
+    canvas = np.zeros((inp_size, inp_size, 3), dtype=np.uint8)
+    canvas[:rh, :rw, :] = np.asarray(resized, dtype=np.uint8)
+    bgr = canvas[:, :, ::-1].astype(np.float32)
+    blob = np.transpose(bgr, (2, 0, 1))[None, :, :, :]
+
+    inp_name = sess.get_inputs()[0].name
+    outputs = sess.run(None, {inp_name: blob})
+    all_boxes = []
+    all_scores = []
+    strides = (8, 16, 32)
+    for idx, s in enumerate(strides):
+        cls_p = outputs[idx][0].reshape(-1)
+        obj_p = outputs[idx + 3][0].reshape(-1)
+        bbox_p = outputs[idx + 6][0].reshape(-1, 4)
+        scores = np.sqrt(np.clip(cls_p, 0.0, 1.0) * np.clip(obj_p, 0.0, 1.0))
+        mask = scores >= score_thresh
+        if not np.any(mask):
+            continue
+        cols = inp_size // s
+        rows = inp_size // s
+        gx, gy = np.meshgrid(np.arange(cols, dtype=np.float32), np.arange(rows, dtype=np.float32))
+        gx = gx.reshape(-1)[mask]
+        gy = gy.reshape(-1)[mask]
+        bb = bbox_p[mask]
+        sc = scores[mask]
+
+        cx = (gx + bb[:, 0]) * s
+        cy = (gy + bb[:, 1]) * s
+        bw = np.exp(np.clip(bb[:, 2], -10.0, 10.0)) * s
+        bh = np.exp(np.clip(bb[:, 3], -10.0, 10.0)) * s
+
+        x1 = (cx - bw * 0.5) / scale
+        y1 = (cy - bh * 0.5) / scale
+        x2 = (cx + bw * 0.5) / scale
+        y2 = (cy + bh * 0.5) / scale
+        all_boxes.append(np.stack([x1, y1, x2, y2], axis=1))
+        all_scores.append(sc)
+
+    if not all_boxes:
+        return []
+    boxes = np.concatenate(all_boxes, axis=0)
+    scores = np.concatenate(all_scores, axis=0)
+    keep = _nms_boxes(boxes, scores, iou_thresh=nms_thresh)
+
+    results = []
+    for k in keep:
+        x1, y1, x2, y2 = boxes[k]
+        bw = x2 - x1
+        bh = y2 - y1
+        px = bw * pad_ratio
+        py = bh * pad_ratio
+        nx1 = max(0, int(round(x1 - px)))
+        ny1 = max(0, int(round(y1 - py)))
+        nx2 = min(orig_w, int(round(x2 + px)))
+        ny2 = min(orig_h, int(round(y2 + py)))
+        if nx2 - nx1 >= 8 and ny2 - ny1 >= 8:
+            results.append({"box": [nx1, ny1, nx2, ny2], "enabled": True, "score": float(scores[k]), "manual": False})
+    results.sort(key=lambda r: (r["box"][1] // 60, r["box"][0]))
+    return results
+
+
+def apply_face_mosaic(pil_img, regions, style="mosaic", strength="medium"):
+    """선택된 얼굴/수동 영역에 모자이크·블러·스마일 스티커를 적용한 새 PIL.Image를 반환합니다."""
+    out = ImageOps.exif_transpose(pil_img).convert("RGB")
+    ow, oh = out.size
+    for reg in regions:
+        if not reg.get("enabled", True):
+            continue
+        x1, y1, x2, y2 = reg["box"]
+        x1 = max(0, min(ow - 1, int(x1)))
+        y1 = max(0, min(oh - 1, int(y1)))
+        x2 = max(x1 + 1, min(ow, int(x2)))
+        y2 = max(y1 + 1, min(oh, int(y2)))
+        rw, rh = x2 - x1, y2 - y1
+        if rw < 4 or rh < 4:
+            continue
+
+        crop = out.crop((x1, y1, x2, y2))
+        mask = Image.new("L", (rw, rh), 0)
+        md = ImageDraw.Draw(mask)
+        if reg.get("manual"):
+            md.rounded_rectangle([0, 0, rw - 1, rh - 1], radius=max(4, min(rw, rh) // 8), fill=255)
+        else:
+            md.ellipse([0, 0, rw - 1, rh - 1], fill=255)
+
+        if style == "blur":
+            ratio = {"light": 0.08, "medium": 0.14, "strong": 0.22}.get(strength, 0.14)
+            rad = max(4, int(round(min(rw, rh) * ratio)))
+            eff = crop.filter(ImageFilter.GaussianBlur(radius=rad))
+            out.paste(eff, (x1, y1), mask)
+        elif style == "sticker":
+            eff = crop.copy()
+            d = ImageDraw.Draw(eff)
+            pad = max(1, min(rw, rh) // 24)
+            d.ellipse([pad, pad, rw - pad - 1, rh - pad - 1], fill=(254, 240, 138), outline=(234, 179, 8), width=max(2, min(rw, rh) // 28))
+            er = max(2, min(rw, rh) // 13)
+            ex1, ex2, ey = int(rw * 0.34), int(rw * 0.66), int(rh * 0.40)
+            d.ellipse([ex1 - er, ey - er, ex1 + er, ey + er], fill=(71, 85, 105))
+            d.ellipse([ex2 - er, ey - er, ex2 + er, ey + er], fill=(71, 85, 105))
+            d.arc([int(rw * 0.26), int(rh * 0.34), int(rw * 0.74), int(rh * 0.76)], start=20, end=160, fill=(71, 85, 105), width=max(2, min(rw, rh) // 24))
+            out.paste(eff, (x1, y1), mask)
+        else:
+            divs = {"light": 12, "medium": 8, "strong": 5}.get(strength, 8)
+            sw = max(3, min(rw, divs))
+            sh = max(3, min(rh, max(3, int(round(divs * rh / max(1, rw))))))
+            small = crop.resize((sw, sh), Image.BILINEAR)
+            eff = small.resize((rw, rh), Image.NEAREST)
+            out.paste(eff, (x1, y1), mask)
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # 2. 전체 화면 드래그 영역 캡처 오버레이 (ScreenSnipForm)
 # ═══════════════════════════════════════════════════════════════════════════════
 class ScreenSnipForm(WF.Form):
@@ -399,8 +594,8 @@ class DocToolkitForm(WF.Form):
         self.hdr.BackColor = c_hex("#F0F9FF")
 
         self.lbl_title = WF.Label()
-        self.lbl_title.Text = "문서 · 캡처(OCR) · PDF · 이미지 변환기"
-        self.lbl_title.Font = SD.Font("Malgun Gothic", 10.5, SD.FontStyle.Bold)
+        self.lbl_title.Text = "문서 · 캡처(OCR) · PDF · 이미지 · 얼굴 모자이크"
+        self.lbl_title.Font = SD.Font("Malgun Gothic", 10.2, SD.FontStyle.Bold)
         self.lbl_title.ForeColor = c_hex("#0C4A6E")
         self.lbl_title.AutoSize = True
         self.lbl_title.Location = SD.Point(14, 11)
@@ -418,7 +613,7 @@ class DocToolkitForm(WF.Form):
         attach_magnetic_drag(self, (self.hdr, self.lbl_title))
         self.Controls.Add(self.hdr)
 
-        # ── 4개 탭 바 ──
+        # ── 5개 탭 바 ──
         self.tab_bar = WF.Panel()
         self.tab_bar.Location = SD.Point(14, 52)
         self.tab_bar.Size = SD.Size(self.Width - 28, 34)
@@ -431,11 +626,12 @@ class DocToolkitForm(WF.Form):
             ("ocr", "캡처 · OCR"),
             ("pdf", "PDF 도구"),
             ("img", "이미지 도구"),
+            ("face", "얼굴 모자이크"),
         ]
-        tw = (self.tab_bar.Width - 15) // 4
+        tw = (self.tab_bar.Width - 18) // 5
         for idx, (key, title) in enumerate(specs):
             b = make_flat_button(title, "#0284C7" if idx == 0 else "#F1F5F9",
-                                 "#FFFFFF" if idx == 0 else "#475569", (tw, 28), 9.2, idx == 0)
+                                 "#FFFFFF" if idx == 0 else "#475569", (tw, 28), 8.8, idx == 0)
             b.Location = SD.Point(3 + idx * (tw + 3), 3)
             b.Click += (lambda k: (lambda s, e: self._switch_tab(k)))(key)
             self.tab_bar.Controls.Add(b)
@@ -455,6 +651,7 @@ class DocToolkitForm(WF.Form):
         self._build_ocr_tab(self._tab_panels["ocr"])
         self._build_pdf_tab(self._tab_panels["pdf"])
         self._build_img_tab(self._tab_panels["img"])
+        self._build_face_tab(self._tab_panels["face"])
 
         # ── 하단 상태 바 + 폴더 열기 ──
         self.status_bar = WF.Panel()
@@ -991,6 +1188,352 @@ class DocToolkitForm(WF.Form):
                 self._set_status(f"변환 오류: {ex}")
             finally:
                 self.app.dock.ui(lambda: setattr(self.btn_img_go, "Enabled", True))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+
+    # ── TAB 5: 보고서용 얼굴 자동 감지 & 모자이크 ─────────────────────────────
+    def _build_face_tab(self, pnl):
+        self._face_files = []
+        self._face_regions = {}
+        self._face_cur_path = None
+        self._face_cur_pil = None
+        self._face_view_rect = (0, 0, 1, 1, 1.0)
+        self._face_drag_start = None
+        self._face_drag_cur = None
+
+        lbl = WF.Label()
+        lbl.Text = "사진을 넣으면 얼굴을 자동 감지해 모자이크합니다. (클릭: ON/OFF · 드래그: 수동 추가 · 우클릭: 취소)"
+        lbl.Font = SD.Font("Malgun Gothic", 8.4)
+        lbl.ForeColor = c_hex("#475569")
+        lbl.Location = SD.Point(0, 2)
+        lbl.Size = SD.Size(610, 20)
+        pnl.Controls.Add(lbl)
+
+        self.lb_face = WF.ListBox()
+        self.lb_face.Location = SD.Point(0, 26)
+        self.lb_face.Size = SD.Size(182, 270)
+        self.lb_face.Font = SD.Font("Malgun Gothic", 8.6)
+        self.lb_face.BorderStyle = WF.BorderStyle.FixedSingle
+        self.lb_face.HorizontalScrollbar = True
+        self.lb_face.AllowDrop = True
+        self.lb_face.DragEnter += self._face_on_drag_enter
+        self.lb_face.DragDrop += self._face_on_drop
+        self.lb_face.SelectedIndexChanged += self._face_on_select
+        pnl.Controls.Add(self.lb_face)
+
+        b_add = make_flat_button("+ 사진 추가", "#F8FAFC", "#0F172A", (108, 28), 8.4, True, "#CBD5E1")
+        b_add.Location = SD.Point(0, 302)
+        b_add.Click += self._face_add_files
+        pnl.Controls.Add(b_add)
+
+        b_clr = make_flat_button("비우기", "#F1F5F9", "#64748B", (68, 28), 8.4, False, "#CBD5E1")
+        b_clr.Location = SD.Point(114, 302)
+        b_clr.Click += self._face_clear
+        pnl.Controls.Add(b_clr)
+
+        self.pic_face = WF.PictureBox()
+        self.pic_face.Location = SD.Point(192, 26)
+        self.pic_face.Size = SD.Size(418, 304)
+        self.pic_face.BackColor = c_hex("#0F172A")
+        self.pic_face.BorderStyle = WF.BorderStyle.FixedSingle
+        self.pic_face.Cursor = WF.Cursors.Cross
+        self.pic_face.AllowDrop = True
+        self.pic_face.DragEnter += self._face_on_drag_enter
+        self.pic_face.DragDrop += self._face_on_drop
+        self.pic_face.Paint += self._face_on_paint
+        self.pic_face.MouseDown += self._face_on_mouse_down
+        self.pic_face.MouseMove += self._face_on_mouse_move
+        self.pic_face.MouseUp += self._face_on_mouse_up
+        pnl.Controls.Add(self.pic_face)
+
+        self.cmb_face_style = WF.ComboBox()
+        self.cmb_face_style.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_face_style.Font = SD.Font("Malgun Gothic", 8.6)
+        self.cmb_face_style.Location = SD.Point(0, 338)
+        self.cmb_face_style.Size = SD.Size(136, 24)
+        for it in ("모자이크 (픽셀)", "블러 (부드럽게)", "스마일 스티커"):
+            self.cmb_face_style.Items.Add(it)
+        self.cmb_face_style.SelectedIndex = 0
+        self.cmb_face_style.SelectedIndexChanged += lambda s, e: self._face_refresh_preview()
+        pnl.Controls.Add(self.cmb_face_style)
+
+        self.cmb_face_str = WF.ComboBox()
+        self.cmb_face_str.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        self.cmb_face_str.Font = SD.Font("Malgun Gothic", 8.6)
+        self.cmb_face_str.Location = SD.Point(144, 338)
+        self.cmb_face_str.Size = SD.Size(108, 24)
+        for it in ("강도 약함", "강도 보통", "강도 강함"):
+            self.cmb_face_str.Items.Add(it)
+        self.cmb_face_str.SelectedIndex = 1
+        self.cmb_face_str.SelectedIndexChanged += lambda s, e: self._face_refresh_preview()
+        pnl.Controls.Add(self.cmb_face_str)
+
+        b_redet = make_flat_button("자동 재감지", "#F8FAFC", "#0F172A", (102, 26), 8.4, True, "#CBD5E1")
+        b_redet.Location = SD.Point(262, 337)
+        b_redet.Click += self._face_redetect_current
+        pnl.Controls.Add(b_redet)
+
+        b_copy = make_flat_button("현재 사진 복사 (Ctrl+V용)", "#E0F2FE", "#0369A1", (238, 26), 8.6, True, "#7DD3FC")
+        b_copy.Location = SD.Point(372, 337)
+        b_copy.Click += self._face_copy_current
+        pnl.Controls.Add(b_copy)
+
+        self.btn_face_go = make_flat_button("전체 사진 일괄 모자이크 저장 (_mosaic)", "#0284C7", "#FFFFFF", (610, 38), 10.0, True)
+        self.btn_face_go.Location = SD.Point(0, 372)
+        self.btn_face_go.Click += self._face_run_batch_save
+        pnl.Controls.Add(self.btn_face_go)
+
+    def _face_style_strength(self):
+        st = ["mosaic", "blur", "sticker"][max(0, self.cmb_face_style.SelectedIndex)]
+        lv = ["light", "medium", "strong"][max(0, self.cmb_face_str.SelectedIndex)]
+        return st, lv
+
+    def _face_add_paths(self, paths):
+        exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        added = 0
+        for p in paths:
+            if os.path.isfile(p) and os.path.splitext(p)[1].lower() in exts:
+                if p not in self._face_files:
+                    self._face_files.append(p)
+                    self.lb_face.Items.Add(os.path.basename(p))
+                    added += 1
+        if added > 0 and self.lb_face.SelectedIndex < 0:
+            self.lb_face.SelectedIndex = 0
+
+    def _face_on_drag_enter(self, s, e):
+        if e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+            e.Effect = WF.DragDropEffects.Copy
+        else:
+            e.Effect = getattr(WF.DragDropEffects, "None")
+
+    def _face_on_drop(self, s, e):
+        if e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+            self._face_add_paths(list(e.Data.GetData(WF.DataFormats.FileDrop)))
+
+    def _face_add_files(self, s, e):
+        ofd = WF.OpenFileDialog()
+        ofd.Multiselect = True
+        ofd.Filter = "사진 파일|*.jpg;*.jpeg;*.png;*.webp;*.bmp|모든 파일|*.*"
+        if ofd.ShowDialog(self) == WF.DialogResult.OK:
+            self._face_add_paths(list(ofd.FileNames))
+        ofd.Dispose()
+
+    def _face_clear(self, s, e):
+        self._face_files.clear()
+        self._face_regions.clear()
+        self._face_cur_path = None
+        self._face_cur_pil = None
+        self.lb_face.Items.Clear()
+        self.pic_face.Invalidate()
+        self._set_status("사진 목록을 비웠습니다.")
+
+    def _face_on_select(self, s, e):
+        idx = self.lb_face.SelectedIndex
+        if idx < 0 or idx >= len(self._face_files):
+            return
+        path = self._face_files[idx]
+        self._face_cur_path = path
+        self._face_load_and_detect(path, force=False)
+
+    def _face_redetect_current(self, s, e):
+        if not self._face_cur_path:
+            return
+        self._face_load_and_detect(self._face_cur_path, force=True)
+
+    def _face_load_and_detect(self, path, force=False):
+        self._set_status(f"얼굴 감지 중... ({os.path.basename(path)})")
+
+        def _worker():
+            try:
+                pil = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+                if force or path not in self._face_regions:
+                    regs = detect_faces_pil(pil)
+                    self._face_regions[path] = regs
+                else:
+                    regs = self._face_regions[path]
+
+                def _done():
+                    if self._face_cur_path == path:
+                        self._face_cur_pil = pil
+                        self._face_refresh_preview()
+                    on_cnt = sum(1 for r in regs if r.get("enabled", True))
+                    self._set_status(f"✓ {os.path.basename(path)}: 얼굴 {len(regs)}명 감지 (모자이크 {on_cnt}곳 적용)")
+
+                self.app.dock.ui(_done)
+            except Exception as ex:
+                self._set_status(f"얼굴 감지 오류: {ex}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _face_refresh_preview(self):
+        if self.pic_face is not None and not self.pic_face.IsDisposed:
+            self.pic_face.Invalidate()
+
+    def _face_on_paint(self, s, e):
+        g = e.Graphics
+        pw, ph = self.pic_face.ClientSize.Width, self.pic_face.ClientSize.Height
+        if self._face_cur_pil is None or self._face_cur_path is None:
+            br = SD.SolidBrush(c_hex("#94A3B8"))
+            sf = SD.StringFormat()
+            sf.Alignment = SD.StringAlignment.Center
+            sf.LineAlignment = SD.StringAlignment.Center
+            g.DrawString("사진을 드래그 앤 드롭하거나\n[+ 사진 추가]를 눌러주세요",
+                         SD.Font("Malgun Gothic", 9.5), br, SD.RectangleF(0, 0, pw, ph), sf)
+            br.Dispose()
+            sf.Dispose()
+            return
+
+        regs = self._face_regions.get(self._face_cur_path, [])
+        st, lv = self._face_style_strength()
+        rendered = apply_face_mosaic(self._face_cur_pil, regs, style=st, strength=lv)
+        ow, oh = rendered.size
+        scale = min((pw - 8) / max(1, ow), (ph - 8) / max(1, oh))
+        dw = max(1, int(round(ow * scale)))
+        dh = max(1, int(round(oh * scale)))
+        ox = (pw - dw) // 2
+        oy = (ph - dh) // 2
+        self._face_view_rect = (ox, oy, dw, dh, scale)
+
+        thumb = rendered.resize((dw, dh), Image.BILINEAR)
+        buf = io.BytesIO()
+        thumb.save(buf, format="PNG")
+        from System.IO import MemoryStream
+        ms = MemoryStream(buf.getvalue())
+        net_img = SD.Image.FromStream(ms)
+        g.DrawImage(net_img, ox, oy, dw, dh)
+        net_img.Dispose()
+        ms.Dispose()
+
+        for r in regs:
+            x1, y1, x2, y2 = r["box"]
+            rx = ox + int(round(x1 * scale))
+            ry = oy + int(round(y1 * scale))
+            rw = max(4, int(round((x2 - x1) * scale)))
+            rh = max(4, int(round((y2 - y1) * scale)))
+            pen = SD.Pen(c_hex("#22C55E") if r.get("enabled", True) else c_hex("#94A3B8"), 2.0)
+            if not r.get("enabled", True):
+                pen.DashStyle = SD2D.DashStyle.Dash
+            g.DrawRectangle(pen, rx, ry, rw, rh)
+            pen.Dispose()
+
+        if self._face_drag_start and self._face_drag_cur:
+            dx1 = min(self._face_drag_start[0], self._face_drag_cur[0])
+            dy1 = min(self._face_drag_start[1], self._face_drag_cur[1])
+            dx2 = max(self._face_drag_start[0], self._face_drag_cur[0])
+            dy2 = max(self._face_drag_start[1], self._face_drag_cur[1])
+            pen = SD.Pen(c_hex("#38BDF8"), 2.0)
+            g.DrawRectangle(pen, dx1, dy1, dx2 - dx1, dy2 - dy1)
+            pen.Dispose()
+
+    def _face_on_mouse_down(self, s, e):
+        if self._face_cur_pil is None or self._face_cur_path is None:
+            return
+        if e.Button == WF.MouseButtons.Right:
+            regs = self._face_regions.get(self._face_cur_path, [])
+            for i in range(len(regs) - 1, -1, -1):
+                if regs[i].get("manual"):
+                    regs.pop(i)
+                    self._face_refresh_preview()
+                    self._set_status("수동 모자이크 영역을 취소했습니다.")
+                    return
+            return
+        if e.Button == WF.MouseButtons.Left:
+            self._face_drag_start = (e.X, e.Y)
+            self._face_drag_cur = (e.X, e.Y)
+
+    def _face_on_mouse_move(self, s, e):
+        if self._face_drag_start is not None:
+            self._face_drag_cur = (e.X, e.Y)
+            self._face_refresh_preview()
+
+    def _face_on_mouse_up(self, s, e):
+        if e.Button != WF.MouseButtons.Left or self._face_drag_start is None:
+            return
+        sx, sy = self._face_drag_start
+        ex, ey = e.X, e.Y
+        self._face_drag_start = None
+        self._face_drag_cur = None
+        if self._face_cur_pil is None or self._face_cur_path is None:
+            return
+        ox, oy, dw, dh, scale = self._face_view_rect
+        regs = self._face_regions.setdefault(self._face_cur_path, [])
+
+        if abs(ex - sx) < 8 and abs(ey - sy) < 8:
+            ix = (ex - ox) / max(1e-6, scale)
+            iy = (ey - oy) / max(1e-6, scale)
+            for r in regs:
+                x1, y1, x2, y2 = r["box"]
+                if x1 <= ix <= x2 and y1 <= iy <= y2:
+                    r["enabled"] = not r.get("enabled", True)
+                    on_cnt = sum(1 for x in regs if x.get("enabled", True))
+                    self._set_status(f"모자이크 토글됨 (적용 {on_cnt}곳)")
+                    self._face_refresh_preview()
+                    return
+        else:
+            ow, oh = self._face_cur_pil.size
+            x1 = max(0, min(ow - 1, int(round((min(sx, ex) - ox) / max(1e-6, scale)))))
+            y1 = max(0, min(oh - 1, int(round((min(sy, ey) - oy) / max(1e-6, scale)))))
+            x2 = max(x1 + 1, min(ow, int(round((max(sx, ex) - ox) / max(1e-6, scale)))))
+            y2 = max(y1 + 1, min(oh, int(round((max(sy, ey) - oy) / max(1e-6, scale)))))
+            if x2 - x1 >= 8 and y2 - y1 >= 8:
+                regs.append({"box": [x1, y1, x2, y2], "enabled": True, "score": 1.0, "manual": True})
+                self._set_status(f"수동 모자이크 영역 추가됨 (총 {sum(1 for x in regs if x.get('enabled', True))}곳)")
+        self._face_refresh_preview()
+
+    def _face_copy_current(self, s, e):
+        if self._face_cur_pil is None or self._face_cur_path is None:
+            self._set_status("먼저 사진을 선택해 주세요.")
+            return
+        regs = self._face_regions.get(self._face_cur_path, [])
+        st, lv = self._face_style_strength()
+        rendered = apply_face_mosaic(self._face_cur_pil, regs, style=st, strength=lv)
+        buf = io.BytesIO()
+        rendered.save(buf, format="PNG")
+        from System.IO import MemoryStream
+        ms = MemoryStream(buf.getvalue())
+        img = SD.Image.FromStream(ms)
+        WF.Clipboard.SetImage(img)
+        img.Dispose()
+        ms.Dispose()
+        self._set_status("✓ 모자이크된 사진을 클립보드에 복사했습니다! (보고서·한글에서 Ctrl+V)")
+
+    def _face_run_batch_save(self, s, e):
+        if not self._face_files:
+            self._face_add_files(s, e)
+            return
+        files = list(self._face_files)
+        st, lv = self._face_style_strength()
+        out_dir = os.path.join(os.path.dirname(files[0]), "쌤데스크_얼굴모자이크")
+        os.makedirs(out_dir, exist_ok=True)
+        self.btn_face_go.Enabled = False
+        self._set_status(f"사진 {len(files)}장 자동 얼굴 감지 & 모자이크 저장 중...")
+
+        def _worker():
+            try:
+                total_faces = 0
+                for idx, fp in enumerate(files, 1):
+                    self._set_status(f"[{idx}/{len(files)}] 처리 중: {os.path.basename(fp)}")
+                    pil = ImageOps.exif_transpose(Image.open(fp)).convert("RGB")
+                    regs = self._face_regions.get(fp)
+                    if regs is None:
+                        regs = detect_faces_pil(pil)
+                        self._face_regions[fp] = regs
+                    total_faces += sum(1 for r in regs if r.get("enabled", True))
+                    rendered = apply_face_mosaic(pil, regs, style=st, strength=lv)
+                    stem, ext = os.path.splitext(os.path.basename(fp))
+                    ext_l = ext.lower()
+                    if ext_l in (".jpg", ".jpeg"):
+                        out_p = os.path.join(out_dir, f"{stem}_mosaic.jpg")
+                        rendered.save(out_p, format="JPEG", quality=92, optimize=True)
+                    else:
+                        out_p = os.path.join(out_dir, f"{stem}_mosaic.png")
+                        rendered.save(out_p, format="PNG")
+                self._set_status(f"✓ {len(files)}장 모자이크 저장 완료! (총 {total_faces}명 얼굴 처리)", out_dir)
+            except Exception as ex:
+                self._set_status(f"일괄 저장 오류: {ex}")
+            finally:
+                self.app.dock.ui(lambda: setattr(self.btn_face_go, "Enabled", True))
 
         threading.Thread(target=_worker, daemon=True).start()
 
