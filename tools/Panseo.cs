@@ -208,25 +208,55 @@ namespace Panseo
         // 서식 있는 판서(rtf) 또는 예전 일반 텍스트 판서를 상자에 채운다
         public static void Load(RichTextBox box, string storedRtf, string plain, Settings s)
         {
-            box.ForeColor = s.AutoFore;
-            box.Font = s.DefaultFont;
-            if (!string.IsNullOrEmpty(storedRtf))
+            bool wasRo = box.ReadOnly;
+            if (wasRo) box.ReadOnly = false;
+            try
             {
-                try { box.Rtf = FromStored(storedRtf, s.AutoFore); return; } catch { }
+                box.ForeColor = s.AutoFore;
+                box.Font = s.DefaultFont;
+                if (!string.IsNullOrEmpty(storedRtf))
+                {
+                    try { box.Rtf = FromStored(storedRtf, s.AutoFore); return; } catch { }
+                }
+                box.Text = plain ?? "";
+                box.SelectAll();
+                box.SelectionFont = s.DefaultFont;
+                box.SelectionColor = s.AutoFore;
+                box.Select(box.TextLength, 0);
             }
-            box.Text = plain ?? "";
-            box.SelectAll();
-            box.SelectionFont = s.DefaultFont;
-            box.SelectionColor = s.AutoFore;
-            box.Select(box.TextLength, 0);
+            finally
+            {
+                if (wasRo) box.ReadOnly = true;
+            }
         }
 
         public static void ApplyAlignment(RichTextBox box, bool center)
         {
-            int start = box.SelectionStart, len = box.SelectionLength;
-            box.SelectAll();
-            box.SelectionAlignment = center ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-            box.Select(start, len);
+            bool wasRo = box.ReadOnly;
+            if (wasRo) box.ReadOnly = false;
+            try
+            {
+                int start = box.SelectionStart, len = box.SelectionLength;
+                box.SelectAll();
+                box.SelectionAlignment = center ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+                box.Select(start, len);
+            }
+            finally
+            {
+                if (wasRo) box.ReadOnly = true;
+            }
+        }
+
+        public static int MaxImageWidthPx(string rtf)
+        {
+            if (string.IsNullOrEmpty(rtf)) return 0;
+            int maxTwips = 0;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(rtf, @"\\picwgoal(\d+)"))
+            {
+                int v;
+                if (int.TryParse(m.Groups[1].Value, out v) && v > maxTwips) maxTwips = v;
+            }
+            return maxTwips > 0 ? (int)Math.Ceiling(maxTwips / 15.0) : 0;
         }
     }
 
@@ -1351,8 +1381,9 @@ namespace Panseo
                 Native.SetZoom(view, normalZoom);
                 int maxW = Math.Max(100, (int)(wa.Width * 0.9) - extra);
                 int hMax = view.MeasureHeight(maxW);
-                // 줄 수가 늘어나지 않는 가장 좁은 너비를 찾는다
-                int lo = (int)(40 * dpi), hi = maxW;
+                // 줄 수가 늘어나지 않는 가장 좁은 너비를 찾는다 (이미지가 있으면 이미지 너비 이상 보장)
+                int imgMinW = (int)Math.Ceiling(NoteFormat.MaxImageWidthPx(rtf) * normalZoom * dpi);
+                int lo = Math.Min(maxW, Math.Max((int)(40 * dpi), imgMinW)), hi = maxW;
                 if (view.MeasureHeight(lo) <= hMax) hi = lo;
                 while (hi - lo > 3)
                 {
