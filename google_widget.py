@@ -1463,6 +1463,134 @@ class DockDrawerPopup:
         f.Activate()
 
 
+class ZoomItLauncherPopup:
+    """ZoomIt 아이콘 클릭 시 바 바로 옆에 열리는 원클릭 기능 리모컨 & 그리기 치트시트."""
+
+    def __init__(self, dock):
+        self.dock = dock
+        self.form = None
+
+    def close(self):
+        if self.form is not None and not self.form.IsDisposed:
+            try:
+                self.form.Close()
+            except Exception:
+                pass
+        self.form = None
+
+    def toggle(self, btn_rect):
+        if self.form is not None and not self.form.IsDisposed and self.form.Visible:
+            self.close()
+            return
+        self.close()
+
+        import System.Drawing as SD
+        import System.Windows.Forms as WF
+
+        pw, ph = 296, 258
+        f = WF.Form()
+        f.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        f.StartPosition = WF.FormStartPosition.Manual
+        f.ShowInTaskbar = False
+        f.TopMost = True
+        f.KeyPreview = True
+        f.BackColor = SD.Color.White
+        f.Size = SD.Size(pw, ph)
+
+        def _on_paint(s, e):
+            pen = SD.Pen(SD.Color.FromArgb(147, 197, 253), 1.6)
+            e.Graphics.DrawRectangle(pen, 0, 0, f.Width - 1, f.Height - 1)
+            pen.Dispose()
+
+        f.Paint += _on_paint
+        f.Deactivate += lambda s, e: self.close()
+        f.KeyDown += lambda s, e: self.close() if e.KeyCode == WF.Keys.Escape else None
+
+        lbl = WF.Label()
+        lbl.Text = "ZoomIt 원클릭 리모컨"
+        lbl.Font = SD.Font("Malgun Gothic", 9.5, SD.FontStyle.Bold)
+        lbl.ForeColor = SD.Color.FromArgb(29, 78, 216)
+        lbl.Location = SD.Point(12, 10)
+        lbl.Size = SD.Size(220, 22)
+        f.Controls.Add(lbl)
+
+        btn_x = WF.Button()
+        btn_x.FlatStyle = WF.FlatStyle.Flat
+        btn_x.FlatAppearance.BorderSize = 0
+        btn_x.BackColor = SD.Color.White
+        btn_x.ForeColor = SD.Color.FromArgb(100, 116, 139)
+        btn_x.Font = SD.Font("Malgun Gothic", 10.0, SD.FontStyle.Bold)
+        btn_x.Text = "×"
+        btn_x.Location = SD.Point(pw - 32, 6)
+        btn_x.Size = SD.Size(24, 24)
+        btn_x.Click += lambda s, e: self.close()
+        f.Controls.Add(btn_x)
+
+        actions = [
+            ("화면 확대 (Ctrl+1)",      0x31, (219, 234, 254), (29, 78, 216)),
+            ("바로 화면 필기 (Ctrl+2)", 0x32, (254, 226, 226), (185, 28, 28)),
+            ("라이브 줌 (Ctrl+4)",      0x34, (224, 242, 254), (3, 105, 161)),
+            ("카운트 타이머 (Ctrl+3)",  0x33, (254, 243, 199), (180, 83, 9)),
+            ("화면 녹화 (Ctrl+5)",      0x35, (243, 232, 255), (109, 40, 217)),
+            ("영역 캡처 (Ctrl+6)",      0x36, (209, 250, 229), (4, 120, 87)),
+        ]
+
+        def _fire(vk):
+            self.close()
+            self.dock.app.tools["zoomit"].trigger_zoomit_vk(vk)
+
+        for idx, (txt, vk, bg_rgb, fg_rgb) in enumerate(actions):
+            r, c = idx // 2, idx % 2
+            b = WF.Button()
+            b.FlatStyle = WF.FlatStyle.Flat
+            b.FlatAppearance.BorderSize = 1
+            b.FlatAppearance.BorderColor = SD.Color.FromArgb(226, 232, 240)
+            b.BackColor = SD.Color.FromArgb(*bg_rgb)
+            b.ForeColor = SD.Color.FromArgb(*fg_rgb)
+            b.Font = SD.Font("Malgun Gothic", 8.5, SD.FontStyle.Bold)
+            b.Text = txt
+            b.Location = SD.Point(12 + c * 138, 38 + r * 46)
+            b.Size = SD.Size(132, 40)
+            b.Cursor = WF.Cursors.Hand
+            b.Click += (lambda code: (lambda s, e: _fire(code)))(vk)
+            f.Controls.Add(b)
+
+        # 하단 필기 단축키 치트시트
+        tip = WF.Label()
+        tip.Text = (
+            "[필기 중 꿀팁]\n"
+            "R 빨강 · G 초록 · B 파랑 · Y 노랑 · O 주황\n"
+            "W 흰칠판 · K 검정칠판 · T 글자 · E 지우기\n"
+            "휠: 펜굵기/확대 · 우클릭 또는 ESC: 종료"
+        )
+        tip.Font = SD.Font("Malgun Gothic", 7.8)
+        tip.ForeColor = SD.Color.FromArgb(71, 85, 105)
+        tip.BackColor = SD.Color.FromArgb(248, 250, 252)
+        tip.Location = SD.Point(12, 180)
+        tip.Size = SD.Size(270, 66)
+        tip.Padding = WF.Padding(6, 5, 6, 4)
+        f.Controls.Add(tip)
+
+        bx0, by0, bw0, bh0 = btn_rect
+        scr = WF.Screen.FromPoint(SD.Point(bx0 + bw0 // 2, by0 + bh0 // 2))
+        wa = scr.WorkingArea
+        orient = self.dock.conf.get("orientation", "vertical")
+        if orient == "vertical":
+            px = (bx0 - pw - 8) if (bx0 + bw0 // 2) > (wa.Left + wa.Width // 2) else (bx0 + bw0 + 8)
+            py = by0
+        else:
+            px = bx0
+            py = (by0 - ph - 8) if (by0 + bh0 // 2) > (wa.Top + wa.Height // 2) else (by0 + bh0 + 8)
+        px = max(wa.Left + 6, min(wa.Right - pw - 6, int(px)))
+        py = max(wa.Top + 6, min(wa.Bottom - ph - 6, int(py)))
+        f.Location = SD.Point(px, py)
+
+        self.form = f
+        f.Show()
+        apply_rounded_corners(f.Handle.ToInt64())
+        f.Activate()
+
+
 # ---------------------------------------------------------------- 통합 런처 바 (순수 WinForms 창)
 class UnifiedDock:
     """활성화된 위젯과 교실 도구를 하나로 묶어주는 동적 메인 런처 바 창."""
@@ -1598,6 +1726,7 @@ class UnifiedDock:
 
         self.dock_tip = DockTooltipPopup()
         self.drawer_popup = DockDrawerPopup(self)
+        self.zoomit_popup = ZoomItLauncherPopup(self)
 
         self.form = form
         self.pic = pic
@@ -1737,6 +1866,8 @@ class UnifiedDock:
             self.app.doc_toolkit.toggle()
         elif ck == "capture" and self.app.classroom_tools:
             self.app.classroom_tools.start_capture_to_panseo()
+        elif ck == "zoomit" and getattr(self, "zoomit_popup", None):
+            self.zoomit_popup.toggle(self.button_screen_rect("zoomit"))
         elif ck in TOOL_ORDER:
             self.app.tools[ck].trigger()
         elif ck == "dock_settings":
@@ -3898,6 +4029,33 @@ class ExternalToolRunner:
 
     def trigger(self, *args):
         threading.Thread(target=self._run_action, daemon=True).start()
+
+    def trigger_zoomit_vk(self, vk_code):
+        threading.Thread(target=self._run_zoomit_vk, args=(vk_code,), daemon=True).start()
+
+    def _run_zoomit_vk(self, vk_code):
+        try:
+            exe = find_installed_tool_exe("zoomit")
+            if not exe:
+                self._ask_download_if_missing()
+                return
+            try:
+                out = subprocess.check_output(
+                    ["tasklist", "/FI", "IMAGENAME eq ZoomIt64.exe"],
+                    creationflags=0x08000000,
+                    text=True,
+                    errors="ignore",
+                )
+                if "ZoomIt64.exe" not in out:
+                    subprocess.Popen([exe], cwd=os.path.dirname(exe))
+                    time.sleep(0.55)
+            except Exception:
+                subprocess.Popen([exe], cwd=os.path.dirname(exe))
+                time.sleep(0.55)
+            time.sleep(0.18)
+            _send_ctrl_key(vk_code)
+        except Exception:
+            log_error(traceback.format_exc())
 
     def _ask_download_if_missing(self):
         title = self.meta.get("title", self.key)
