@@ -118,12 +118,13 @@ USER_AGENT = (
 
 WEB_WIDGET_ORDER = ["calendar", "keep", "tasks", "morning", "meal"]
 CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snippets"]
-TOOL_ORDER = ["panseo", "capture", "qr"]
+TOOL_ORDER = ["panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "panseo", "capture", "qr",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter",
+    "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything",
 ]
-CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "panseo", "capture", "qr"]
+CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "panseo", "capture", "qr", "zoomit", "snipaste"]
 WIDGET_ORDER = WEB_WIDGET_ORDER  # 호환 유지
 
 WIDGETS = {
@@ -308,6 +309,50 @@ WIDGETS = {
         "hover_rgb": (15, 132, 108),
         "tint_rgb": (209, 250, 229),
         "icon": "qr.png",
+    },
+    "zoomit": {
+        "title": "ZoomIt (화면 확대 · 판서)",
+        "header_short": "ZoomIt",
+        "short": "ZoomIt",
+        "is_external_tool": True,
+        "rgb": (37, 99, 235),
+        "hover_rgb": (29, 78, 216),
+        "tint_rgb": (219, 234, 254),
+        "icon": "zoomit.png",
+        "download_url": "https://learn.microsoft.com/sysinternals/downloads/zoomit",
+    },
+    "snipaste": {
+        "title": "Snipaste (캡처 · 화면 고정)",
+        "header_short": "Snipaste",
+        "short": "Snipaste",
+        "is_external_tool": True,
+        "rgb": (13, 148, 136),
+        "hover_rgb": (15, 118, 110),
+        "tint_rgb": (204, 251, 241),
+        "icon": "snipaste.png",
+        "download_url": "https://www.snipaste.com/",
+    },
+    "picpick": {
+        "title": "PicPick (캡처 · 이미지 편집)",
+        "header_short": "PicPick",
+        "short": "PicPick",
+        "is_external_tool": True,
+        "rgb": (234, 88, 12),
+        "hover_rgb": (194, 65, 12),
+        "tint_rgb": (255, 237, 213),
+        "icon": "picpick.png",
+        "download_url": "https://picpick.app/ko/",
+    },
+    "everything": {
+        "title": "Everything (초고속 파일 검색)",
+        "header_short": "Everything",
+        "short": "Everything",
+        "is_external_tool": True,
+        "rgb": (217, 119, 6),
+        "hover_rgb": (180, 83, 9),
+        "tint_rgb": (254, 243, 199),
+        "icon": "everything.png",
+        "download_url": "https://www.voidtools.com/",
     },
 }
 
@@ -635,7 +680,7 @@ def load_config():
                 cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
                 ei.insert(cap_at, "capture")
             cfg["enabled_items"] = ei
-        if prev_ver < 13 and isinstance(cfg.get("enabled_items"), list):
+        if prev_ver < 14 and isinstance(cfg.get("enabled_items"), list):
             ei = [k for k in cfg["enabled_items"] if k != "bakkum"]
             ins_at = (ei.index("picker") + 1) if "picker" in ei else len(ei)
             for nk in ("seat", "notice", "magic"):
@@ -648,12 +693,15 @@ def load_config():
             if "capture" not in ei:
                 cap_at = (ei.index("panseo") + 1) if "panseo" in ei else len(ei)
                 ei.insert(cap_at, "capture")
+            for ext_k in ("zoomit", "snipaste", "picpick", "everything"):
+                if ext_k not in ei:
+                    ei.append(ext_k)
             cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "panseo", "capture", "qr"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -667,7 +715,7 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 13
+    cfg["unified_version"] = 14
     return cfg
 
 
@@ -3506,8 +3554,97 @@ user32.PostMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, w
 WM_CLOSE = 0x0010
 
 
+def _read_run_reg_exe(name_substr):
+    """HKCU/HKLM Run 레지스트리에서 실행 파일 경로를 추출합니다."""
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Run") as rk:
+                idx = 0
+                while True:
+                    try:
+                        vname, val, _ = winreg.EnumValue(rk, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    if name_substr.lower() in vname.lower() or name_substr.lower() in str(val).lower():
+                        s = str(val).strip()
+                        if s.startswith('"'):
+                            p = s.split('"', 2)[1]
+                        else:
+                            p = s.split(" ")[0]
+                        if os.path.isfile(p):
+                            return p
+        except Exception:
+            pass
+    return ""
+
+
+def find_installed_tool_exe(key):
+    """PC에 설치된 ZoomIt, Snipaste, PicPick, Everything 실행 경로를 자동 탐색합니다."""
+    la = os.environ.get("LOCALAPPDATA", "")
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    tmp = os.environ.get("TEMP", "")
+    home = os.path.expanduser("~")
+
+    cands = []
+    if key == "everything":
+        cands = [
+            os.path.join(pf, "Everything", "Everything.exe"),
+            os.path.join(pf86, "Everything", "Everything.exe"),
+            os.path.join(pf, "Everything 1.5a", "Everything64.exe"),
+            os.path.join(la, "Programs", "Everything", "Everything.exe"),
+            _read_run_reg_exe("Everything"),
+        ]
+    elif key == "picpick":
+        cands = [
+            os.path.join(pf86, "PicPick", "picpick.exe"),
+            os.path.join(pf, "PicPick", "picpick.exe"),
+            os.path.join(la, "Programs", "PicPick", "picpick.exe"),
+            _read_run_reg_exe("PicPick"),
+        ]
+    elif key == "snipaste":
+        cands = [
+            os.path.join(la, "Microsoft", "WindowsApps", "Snipaste.exe"),
+            os.path.join(pf, "Snipaste", "Snipaste.exe"),
+            os.path.join(pf86, "Snipaste", "Snipaste.exe"),
+            os.path.join(la, "Programs", "Snipaste", "Snipaste.exe"),
+            _read_run_reg_exe("Snipaste"),
+        ]
+    elif key == "zoomit":
+        cands = [
+            _read_run_reg_exe("ZoomIt"),
+            os.path.join(tmp, "ZoomIt64.exe"),
+            os.path.join(tmp, "ZoomIt.exe"),
+            os.path.join(pf, "Sysinternals", "ZoomIt64.exe"),
+            os.path.join(pf, "Sysinternals", "ZoomIt.exe"),
+            os.path.join(pf, "PowerToys", "ZoomIt64.exe"),
+            os.path.join(home, "Desktop", "ZoomIt64.exe"),
+            os.path.join(home, "Desktop", "ZoomIt.exe"),
+            os.path.join(home, "Downloads", "ZoomIt64.exe"),
+            os.path.join(home, "Downloads", "ZoomIt.exe"),
+        ]
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def _send_ctrl_key(vk_code):
+    """Ctrl + vk_code 전역 단축키를 부드럽게 전송합니다 (ZoomIt 즉시 실행용)."""
+    VK_CONTROL = 0x11
+    KEYEVENTF_KEYUP = 0x0002
+    user32.keybd_event(VK_CONTROL, 0, 0, 0)
+    time.sleep(0.02)
+    user32.keybd_event(vk_code, 0, 0, 0)
+    time.sleep(0.03)
+    user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
+    time.sleep(0.02)
+    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+
+
 class ExternalToolRunner:
-    """판서(Panseo.exe) 및 QR코드 생성(--qrmaker) 실행 및 상태 추적을 담당합니다."""
+    """판서(Panseo.exe), QR코드(--qrmaker), ZoomIt, Snipaste, PicPick, Everything 실행을 담당합니다."""
 
     def __init__(self, app, key):
         self.app = app
@@ -3519,22 +3656,35 @@ class ExternalToolRunner:
         if self.key == "qr":
             hwnd = user32.FindWindowW(None, "QR 코드 생성")
             return bool(hwnd and user32.IsWindowVisible(hwnd))
+        if self.key in ("zoomit", "snipaste", "picpick", "everything"):
+            return False
         return self.proc is not None and self.proc.poll() is None
 
     def trigger(self, *args):
         threading.Thread(target=self._run_action, daemon=True).start()
 
+    def _ask_download_if_missing(self):
+        title = self.meta.get("title", self.key)
+        dl = self.meta.get("download_url", "")
+        def _ask():
+            import System.Windows.Forms as WF
+            msg = f"이 PC에 [{title}]이(가) 설치되어 있지 않습니다.\n\n공식 다운로드 페이지를 열까요?"
+            if WF.MessageBox.Show(msg, "쌤 데스크", WF.MessageBoxButtons.YesNo, WF.MessageBoxIcon.Information) == WF.DialogResult.Yes:
+                if dl:
+                    import webbrowser
+                    webbrowser.open(dl)
+        if hasattr(self.app, "dock") and self.app.dock:
+            self.app.dock.ui(_ask)
+
     def _run_action(self):
         try:
             if self.key == "panseo":
-                # 이미 판서가 떠 있으면 새 판서 입력창을 추가로 열거나 앞으로 가져옵니다
                 exe = get_resource_path("tools", "Panseo.exe")
                 if os.path.exists(exe):
                     self.proc = subprocess.Popen([exe], cwd=os.path.dirname(exe))
             elif self.key == "qr":
                 hwnd = user32.FindWindowW(None, "QR 코드 생성")
                 if hwnd and user32.IsWindowVisible(hwnd):
-                    # 입력창이 열려 있을 때 다시 누르면 안전하게 닫기 (고정해 둔 QR 핀은 화면에 그대로 유지됨!)
                     user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
                     time.sleep(0.18)
                 else:
@@ -3547,6 +3697,39 @@ class ExternalToolRunner:
                         cmd = [pyw, os.path.abspath(__file__), "--qrmaker"]
                     self.proc = subprocess.Popen(cmd, cwd=BASE_SCRIPT_DIR)
                     time.sleep(0.25)
+            elif self.key == "snipaste":
+                exe = find_installed_tool_exe("snipaste")
+                if not exe:
+                    self._ask_download_if_missing()
+                else:
+                    subprocess.Popen([exe, "snip"], creationflags=0x08000000)
+            elif self.key == "zoomit":
+                exe = find_installed_tool_exe("zoomit")
+                if not exe:
+                    self._ask_download_if_missing()
+                else:
+                    # ZoomIt 실행 보장 후 0.25초 뒤 Ctrl+1(화면 확대 · 클릭 시 판서) 전송
+                    try:
+                        out = subprocess.check_output(
+                            ["tasklist", "/FI", "IMAGENAME eq ZoomIt64.exe"],
+                            creationflags=0x08000000,
+                            text=True,
+                            errors="ignore",
+                        )
+                        if "ZoomIt64.exe" not in out:
+                            subprocess.Popen([exe], cwd=os.path.dirname(exe))
+                            time.sleep(0.55)
+                    except Exception:
+                        subprocess.Popen([exe], cwd=os.path.dirname(exe))
+                        time.sleep(0.55)
+                    time.sleep(0.15)
+                    _send_ctrl_key(0x31)  # Ctrl+1 (ZoomIt 확대 모드)
+            elif self.key in ("picpick", "everything"):
+                exe = find_installed_tool_exe(self.key)
+                if not exe:
+                    self._ask_download_if_missing()
+                else:
+                    subprocess.Popen([exe], cwd=os.path.dirname(exe))
         except Exception:
             log_error(traceback.format_exc())
         self.app.dock.refresh()

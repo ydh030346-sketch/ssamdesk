@@ -363,6 +363,10 @@
         <label class="tool-chk"><input type="checkbox" id="chk_panseo" checked> ✏️ 교실 칠판 판서</label>
         <label class="tool-chk"><input type="checkbox" id="chk_capture" checked> 📸 화면 캡처 → 판서 보내기</label>
         <label class="tool-chk"><input type="checkbox" id="chk_qr" checked> 🔳 QR코드 생성</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_zoomit" checked> 🔍 ZoomIt (화면 확대·판서)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_snipaste" checked> ✂️ Snipaste (캡처·화면 고정)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_picpick" checked> 🎨 PicPick (캡처·편집)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_everything" checked> ⚡ Everything (초고속 파일 검색)</label>
       </div>
 
       <div id="morningUrlWrap" style="display:none; margin-top:10px;">
@@ -423,7 +427,7 @@
 
 <script>
 (function() {
-  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'seat', 'notice', 'magic', 'snippets', 'converter', 'panseo', 'capture', 'qr'];
+  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'seat', 'notice', 'magic', 'snippets', 'converter', 'panseo', 'capture', 'qr', 'zoomit', 'snipaste', 'picpick', 'everything'];
   const DS_KEYS = ['roster', 'observation', 'attendance', 'subject_creative', 'counseling', 'class_log'];
   let useNotion = true;
   let selectedMeal = { schoolName: '', atptCode: '', schulCode: '' };
