@@ -4773,7 +4773,7 @@ class NoticeGeneratorForm(WF.Form):
         )
         bot.Controls.Add(btn_tv)
 
-        btn_sb = make_flat_button("학교종이 보내기", "#D97706", "#FFFFFF", (126, 32), 9.0, True)
+        btn_sb = make_flat_button("알림장 웹 보내기", "#D97706", "#FFFFFF", (128, 32), 9.0, True)
         btn_sb.Location = SD.Point(344, 8)
         btn_sb.Click += self._on_send_schoolbell
         bot.Controls.Add(btn_sb)
@@ -5453,14 +5453,24 @@ class ClassroomToolsManager:
     bar.id = 'ssaemdesk-sb-bar';
     bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:42px;z-index:2147483647;background:linear-gradient(90deg,#0F766E,#0284C7);color:#fff;display:flex;align-items:center;gap:8px;padding:0 12px;font:13px "Malgun Gothic",sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.22);';
     bar.innerHTML = `
-      <strong style="margin-right:4px;">쌤 데스크 × 학교종이</strong>
-      <button id="sd-sb-fill" style="background:#FACC15;color:#0F172A;border:0;border-radius:6px;padding:5px 11px;font-weight:bold;cursor:pointer;">제목·본문 자동 채우기</button>
-      <button id="sd-sb-pin" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:5px 10px;cursor:pointer;">이 화면을 기본 주소로 기억</button>
-      <button id="sd-sb-copy" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:6px;padding:5px 10px;cursor:pointer;">본문 다시 복사</button>
-      <span id="ssaemdesk-sb-st" style="margin-left:auto;font-size:12px;opacity:0.95;">알림장이 클립보드에 복사되었습니다 (Ctrl+V 가능)</span>
+      <strong style="margin-right:2px;">알림장 전송</strong>
+      <select id="sd-sb-site" style="background:#fff;color:#0F172A;border:0;border-radius:6px;padding:4px 6px;font:12px 'Malgun Gothic',sans-serif;cursor:pointer;">
+        <option value="">플랫폼 이동...</option>
+        <option value="https://www.schoolbell-e.com">학교종이</option>
+        <option value="https://www.classting.com">클래스팅</option>
+        <option value="https://www.hiclass.net">하이클래스</option>
+        <option value="https://school.iamservice.net">아이엠스쿨</option>
+      </select>
+      <button id="sd-sb-fill" style="background:#FACC15;color:#0F172A;border:0;border-radius:6px;padding:5px 10px;font-weight:bold;cursor:pointer;">제목·본문 자동 채우기</button>
+      <button id="sd-sb-pin" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:5px 9px;cursor:pointer;">기본 주소로 기억</button>
+      <button id="sd-sb-copy" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:6px;padding:5px 9px;cursor:pointer;">다시 복사</button>
+      <span id="ssaemdesk-sb-st" style="margin-left:auto;font-size:12px;opacity:0.95;">클립보드 복사 완료 (Ctrl+V 가능)</span>
     `;
     document.body.style.paddingTop = '42px';
     document.body.appendChild(bar);
+    document.getElementById('sd-sb-site').onchange = (ev) => {{
+      if (ev.target.value) location.href = ev.target.value;
+    }};
     document.getElementById('sd-sb-fill').onclick = autoFill;
     document.getElementById('sd-sb-copy').onclick = () => {{
       if (window.pywebview?.api?.copy_full) window.pywebview.api.copy_full();
@@ -5486,7 +5496,7 @@ class ClassroomToolsManager:
             w = min(1180, max(860, int(wa.Width * 0.78)))
             h = min(860, max(640, int(wa.Height * 0.86)))
             win = webview.create_window(
-                "학교종이 알림장 보내기 — 쌤 데스크",
+                "알림장 웹 보내기 — 쌤 데스크",
                 url=url,
                 js_api=SchoolbellApi(),
                 x=wa.Left + (wa.Width - w) // 2,
