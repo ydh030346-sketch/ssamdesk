@@ -4772,6 +4772,11 @@ class NoticeGeneratorForm(WF.Form):
             f"{self.dtp.Value.Month}월 {self.dtp.Value.Day}일 알림장", self.tb.Text
         )
         bot.Controls.Add(btn_tv)
+
+        btn_sb = make_flat_button("학교종이 보내기", "#D97706", "#FFFFFF", (126, 32), 9.0, True)
+        btn_sb.Location = SD.Point(344, 8)
+        btn_sb.Click += self._on_send_schoolbell
+        bot.Controls.Add(btn_sb)
         self.Controls.Add(bot)
 
         self.tb.BringToFront()
@@ -4780,6 +4785,19 @@ class NoticeGeneratorForm(WF.Form):
         self.Load += lambda s, e: apply_rounded_corners(self.Handle)
         self._rebuild_chips()
         self.generate_notice()
+
+    def _on_send_schoolbell(self, s, e):
+        txt = (self.tb.Text or "").strip()
+        if not txt:
+            return
+        try:
+            WF.Clipboard.SetText(txt)
+        except Exception:
+            pass
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        title_str = lines[0] if lines else f"{self.dtp.Value.Month}월 {self.dtp.Value.Day}일 알림장"
+        body_str = "\n".join(lines[1:]).strip() if len(lines) > 1 else txt
+        self.manager.open_schoolbell_sender(title_str, body_str, txt)
 
     def _chips(self):
         cfg = self.manager.data.setdefault("notice", {"chips": list(DEFAULT_NOTICE_CHIPS)})
@@ -5343,6 +5361,153 @@ class ClassroomToolsManager:
                 self.notice_form.BringToFront()
             self._notify_dock()
         self.app.dock.ui(_do)
+
+    def open_schoolbell_sender(self, title_str, body_str, full_text):
+        """학교종이 PC 웹(로그인 유지 내장 WebView2)을 열고 알림장 제목·본문 자동 채우기 도우미 바를 띄웁니다."""
+        try:
+            import webview
+        except Exception:
+            import webbrowser
+            webbrowser.open("https://www.schoolbell-e.com")
+            return
+
+        ncfg = self.data.setdefault("notice", {})
+        url = (ncfg.get("schoolbell_url") or "").strip() or "https://www.schoolbell-e.com"
+        mgr = self
+
+        class SchoolbellApi:
+            def save_default_url(self, cur_url):
+                u = (cur_url or "").strip()
+                if u.startswith("http"):
+                    mgr.data.setdefault("notice", {})["schoolbell_url"] = u
+                    mgr.save()
+                    return True
+                return False
+
+            def copy_full(self):
+                def _cp():
+                    try:
+                        WF.Clipboard.SetText(full_text)
+                    except Exception:
+                        pass
+                if hasattr(mgr.app, "dock") and mgr.app.dock:
+                    mgr.app.dock.ui(_cp)
+                return True
+
+        js_title = json.dumps(title_str, ensure_ascii=False)
+        js_body = json.dumps(body_str, ensure_ascii=False)
+        js_full = json.dumps(full_text, ensure_ascii=False)
+        helper_js = f"""
+(() => {{
+  const TITLE = {js_title};
+  const BODY = {js_body};
+  const FULL = {js_full};
+
+  function setNativeVal(el, val) {{
+    if (!el) return false;
+    el.focus();
+    if (el.isContentEditable) {{
+      el.innerText = val;
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      return true;
+    }}
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return true;
+  }}
+
+  function autoFill() {{
+    const docs = [document];
+    document.querySelectorAll('iframe').forEach(fr => {{
+      try {{ if (fr.contentDocument) docs.push(fr.contentDocument); }} catch (e) {{}}
+    }});
+    let filledT = false, filledB = false;
+    for (const d of docs) {{
+      const inputs = Array.from(d.querySelectorAll('input[type="text"], input:not([type])'))
+        .filter(el => el.offsetParent !== null && !el.closest('#ssaemdesk-sb-bar') && el.offsetWidth > 120);
+      if (!filledT && inputs.length > 0) {{
+        const titleEl = inputs.find(el => /제목|title/i.test((el.placeholder || '') + (el.name || '') + (el.id || ''))) || inputs[0];
+        filledT = setNativeVal(titleEl, TITLE);
+      }}
+      const areas = Array.from(d.querySelectorAll('textarea, [contenteditable="true"], .ql-editor, .ProseMirror, .se-content'))
+        .filter(el => el.offsetParent !== null && !el.closest('#ssaemdesk-sb-bar'));
+      if (!filledB && areas.length > 0) {{
+        filledB = setNativeVal(areas[0], filledT ? BODY : FULL);
+      }}
+    }}
+    const st = document.getElementById('ssaemdesk-sb-st');
+    if (st) {{
+      st.textContent = (filledT || filledB)
+        ? '✓ 알림장 자동 입력 완료! 확인 후 [등록]을 누르세요.'
+        : '글쓰기 화면으로 이동한 뒤 다시 눌러주세요 (Ctrl+V도 가능)';
+    }}
+  }}
+
+  function ensureBar() {{
+    if (document.getElementById('ssaemdesk-sb-bar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'ssaemdesk-sb-bar';
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:42px;z-index:2147483647;background:linear-gradient(90deg,#0F766E,#0284C7);color:#fff;display:flex;align-items:center;gap:8px;padding:0 12px;font:13px "Malgun Gothic",sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.22);';
+    bar.innerHTML = `
+      <strong style="margin-right:4px;">쌤 데스크 × 학교종이</strong>
+      <button id="sd-sb-fill" style="background:#FACC15;color:#0F172A;border:0;border-radius:6px;padding:5px 11px;font-weight:bold;cursor:pointer;">제목·본문 자동 채우기</button>
+      <button id="sd-sb-pin" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:5px 10px;cursor:pointer;">이 화면을 기본 주소로 기억</button>
+      <button id="sd-sb-copy" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:6px;padding:5px 10px;cursor:pointer;">본문 다시 복사</button>
+      <span id="ssaemdesk-sb-st" style="margin-left:auto;font-size:12px;opacity:0.95;">알림장이 클립보드에 복사되었습니다 (Ctrl+V 가능)</span>
+    `;
+    document.body.style.paddingTop = '42px';
+    document.body.appendChild(bar);
+    document.getElementById('sd-sb-fill').onclick = autoFill;
+    document.getElementById('sd-sb-copy').onclick = () => {{
+      if (window.pywebview?.api?.copy_full) window.pywebview.api.copy_full();
+      const st = document.getElementById('ssaemdesk-sb-st');
+      if (st) st.textContent = '✓ 클립보드에 다시 복사했습니다!';
+    }};
+    document.getElementById('sd-sb-pin').onclick = async () => {{
+      if (window.pywebview?.api?.save_default_url) {{
+        await window.pywebview.api.save_default_url(location.href);
+        const st = document.getElementById('ssaemdesk-sb-st');
+        if (st) st.textContent = '✓ 이 화면을 기본 주소로 저장했습니다!';
+      }}
+    }};
+  }}
+  ensureBar();
+  if (!window.__sdSbInterval) {{
+    window.__sdSbInterval = setInterval(ensureBar, 1500);
+  }}
+}})();
+"""
+        try:
+            wa = WF.Screen.PrimaryScreen.WorkingArea
+            w = min(1180, max(860, int(wa.Width * 0.78)))
+            h = min(860, max(640, int(wa.Height * 0.86)))
+            win = webview.create_window(
+                "학교종이 알림장 보내기 — 쌤 데스크",
+                url=url,
+                js_api=SchoolbellApi(),
+                x=wa.Left + (wa.Width - w) // 2,
+                y=wa.Top + (wa.Height - h) // 2,
+                width=w,
+                height=h,
+                on_top=False,
+            )
+
+            def _inject():
+                for delay in (0.4, 1.4):
+                    time.sleep(delay)
+                    try:
+                        win.evaluate_js(helper_js)
+                    except Exception:
+                        break
+
+            win.events.loaded += lambda: threading.Thread(target=_inject, daemon=True).start()
+        except Exception:
+            import webbrowser
+            webbrowser.open(url)
 
     def show_tv_notice(self, title, body):
         def _do():
