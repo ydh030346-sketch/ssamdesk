@@ -358,7 +358,27 @@ WIDGETS = {
 
 # 논리 픽셀 기본 치수 (96 DPI 기준, 초슬림 아이콘 전용 바 동적 계산)
 SLIM_THICKNESS = 48
+SLIM_DOUBLE_THICKNESS = 86
 SLIM_MINI_SIZE = 48
+
+DOCK_CATEGORIES = [
+    ("cat_work",  "업무 · 구글", (26, 115, 232),  (232, 240, 254), ["calendar", "keep", "tasks", "quicknote", "memo", "snippets"]),
+    ("cat_class", "교실 수업",   (16, 185, 129),  (236, 253, 245), ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic"]),
+    ("cat_tool",  "판서 · 변환", (2, 132, 199),   (224, 242, 254), ["converter", "panseo", "capture", "qr"]),
+    ("cat_util",  "PC 유틸",     (217, 119, 6),   (254, 243, 199), ["zoomit", "snipaste", "picpick", "everything"]),
+]
+DOCK_CAT_MAP = {c[0]: c for c in DOCK_CATEGORIES}
+
+
+def get_drawer_categories(active_keys):
+    """서랍 모드에서 표시할 (활성 앱이 1개 이상 있는) 카테고리 목록을 반환합니다."""
+    aset = set(active_keys or DOCK_ORDER)
+    out = []
+    for cid, title, rgb, tint, members in DOCK_CATEGORIES:
+        m = [k for k in members if k in aset]
+        if m:
+            out.append((cid, title, rgb, tint, m))
+    return out
 DOCK_HORIZ_W, DOCK_HORIZ_H = 540, SLIM_THICKNESS
 DOCK_VERT_W, DOCK_VERT_H = SLIM_THICKNESS, 540
 HEADER_LOGICAL_H = 42
@@ -383,17 +403,27 @@ def get_active_dock_keys(cfg, class_mode=False):
     return keys if keys else ["calendar"]
 
 
-def calc_dock_logical_size(active_keys=None, orientation="vertical", minimized=False):
-    """활성 기능 개수와 접힘(미니 아이콘) 상태에 맞춰 초슬림 런처 바 논리 크기를 계산합니다."""
+def calc_dock_logical_size(active_keys=None, orientation="vertical", minimized=False, layout_mode="single"):
+    """활성 기능 개수, 접힘 상태, 레이아웃 모드(1줄/2줄/서랍)에 맞춰 런처 바 논리 크기를 계산합니다."""
     if minimized:
         return SLIM_MINI_SIZE, SLIM_MINI_SIZE
     keys = active_keys if active_keys else DOCK_ORDER
-    n = max(1, len(keys))
-    # 상단 X(42) + 아이콘들(37*n) + 하단 [수업/업무] + [+] 영역(84)
-    length = 128 + 37 * n
+    if layout_mode == "drawer":
+        n = max(1, len(get_drawer_categories(keys)))
+        thick = SLIM_THICKNESS
+        length = 128 + 37 * n
+    elif layout_mode == "double":
+        n = max(1, len(keys))
+        rows = (n + 1) // 2
+        thick = SLIM_DOUBLE_THICKNESS
+        length = 128 + 37 * rows
+    else:
+        n = max(1, len(keys))
+        thick = SLIM_THICKNESS
+        length = 128 + 37 * n
     if orientation == "horizontal":
-        return length, SLIM_THICKNESS
-    return SLIM_THICKNESS, length
+        return length, thick
+    return thick, length
 
 WEEKDAYS_KR = ["월", "화", "수", "목", "금", "토", "일"]
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -715,7 +745,11 @@ def load_config():
     })
     if not (cfg["auto_update"].get("github_repo") or "").strip():
         cfg["auto_update"]["github_repo"] = auto_updater.DEFAULT_GITHUB_REPO if auto_updater else ""
-    cfg["unified_version"] = 14
+    if prev_ver < 15:
+        cfg.setdefault("dock", {})
+        if "layout_mode" not in cfg["dock"]:
+            cfg["dock"]["layout_mode"] = "double"
+    cfg["unified_version"] = 15
     return cfg
 
 
@@ -799,49 +833,82 @@ def pil_to_net_bitmap(pil_img):
     return bmp
 
 
+def _get_category_folder_icon_rgba(cat_id, members, box_px):
+    """서랍 모드용 2x2 미니 아이콘 폴더 이미지를 생성합니다."""
+    sz = max(16, int(box_px))
+    canvas = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+    d = ImageDraw.Draw(canvas)
+    _, _, rgb, tint, _ = DOCK_CAT_MAP[cat_id]
+    d.rounded_rectangle((0, 0, sz - 1, sz - 1), radius=max(4, sz // 4), fill=(*tint, 255), outline=(*rgb, 150), width=max(1, sz // 18))
+    pad = max(2, sz // 9)
+    gap = max(1, sz // 16)
+    cell = max(4, (sz - pad * 2 - gap) // 2)
+    for idx, mk in enumerate(members[:4]):
+        r, c = idx // 2, idx % 2
+        mini = get_widget_icon_rgba(mk, cell)
+        canvas.alpha_composite(mini, (pad + c * (cell + gap), pad + r * (cell + gap)))
+    return canvas
+
+
 # --- 통합 초슬림 아이콘 메뉴바(Dock) 레이아웃 및 렌더링
-def compute_dock_hitboxes(width_px, height_px, orientation="vertical", scale=1.0, active_keys=None, minimized=False):
+def compute_dock_hitboxes(width_px, height_px, orientation="vertical", scale=1.0, active_keys=None, minimized=False, layout_mode="single"):
     """초슬림 아이콘 메뉴바 내부 각 버튼의 물리 픽셀 영역(x1, y1, x2, y2)을 계산합니다."""
     w, h = int(width_px), int(height_px)
     if minimized:
         return {"dock_expand": (0, 0, w, h)}
 
-    keys = list(active_keys) if active_keys else list(DOCK_ORDER)
-    if not keys:
-        keys = ["calendar"]
+    raw_keys = list(active_keys) if active_keys else list(DOCK_ORDER)
+    if not raw_keys:
+        raw_keys = ["calendar"]
+    if layout_mode == "drawer":
+        keys = [c[0] for c in get_drawer_categories(raw_keys)] or ["cat_work"]
+    else:
+        keys = raw_keys
+
     s = scale
     boxes = {}
     pad_cross = round(6 * s)
+    is_double = (layout_mode == "double")
 
     if orientation == "vertical":
         x1, x2 = pad_cross, w - pad_cross
-        # 상단 X (미니 접기)
         boxes["dock_collapse"] = (x1, round(6 * s), x2, round(38 * s))
-        # 중앙 앱 아이콘들
         y_cur = round(48 * s)
         slot_h = round(34 * s)
         gap = round(3 * s)
-        for key in keys:
-            boxes[key] = (x1, y_cur, x2, y_cur + slot_h)
-            y_cur += slot_h + gap
-        # 하단 [수업/업무] 모드 전환 버튼
+        if is_double:
+            col_w = round(34 * s)
+            col_gap = max(round(4 * s), (w - 2 * pad_cross - 2 * col_w))
+            for idx, key in enumerate(keys):
+                r, c = idx // 2, idx % 2
+                bx1 = pad_cross + c * (col_w + col_gap)
+                by1 = y_cur + r * (slot_h + gap)
+                boxes[key] = (bx1, by1, bx1 + col_w, by1 + slot_h)
+        else:
+            for key in keys:
+                boxes[key] = (x1, y_cur, x2, y_cur + slot_h)
+                y_cur += slot_h + gap
         boxes["dock_mode"] = (x1, h - round(72 * s), x2, h - round(44 * s))
-        # 최하단 + (기능 추가 · 맞춤 설정)
         boxes["dock_settings"] = (x1, h - round(39 * s), x2, h - round(9 * s))
     else:
         y1, y2 = pad_cross, h - pad_cross
-        # 좌측 X (미니 접기)
         boxes["dock_collapse"] = (round(6 * s), y1, round(38 * s), y2)
-        # 중앙 앱 아이콘들
         x_cur = round(48 * s)
         slot_w = round(34 * s)
         gap = round(3 * s)
-        for key in keys:
-            boxes[key] = (x_cur, y1, x_cur + slot_w, y2)
-            x_cur += slot_w + gap
-        # 우측 [수업/업무] 모드 전환 버튼
+        if is_double:
+            row_h = round(34 * s)
+            row_gap = max(round(4 * s), (h - 2 * pad_cross - 2 * row_h))
+            for idx, key in enumerate(keys):
+                c, r = idx // 2, idx % 2
+                bx1 = x_cur + c * (slot_w + gap)
+                by1 = pad_cross + r * (row_h + row_gap)
+                boxes[key] = (bx1, by1, bx1 + slot_w, by1 + row_h)
+        else:
+            for key in keys:
+                boxes[key] = (x_cur, y1, x_cur + slot_w, y2)
+                x_cur += slot_w + gap
         boxes["dock_mode"] = (w - round(72 * s), y1, w - round(44 * s), y2)
-        # 최우측 + (기능 추가 · 맞춤 설정)
         boxes["dock_settings"] = (w - round(39 * s), y1, w - round(9 * s), y2)
 
     return boxes
@@ -863,9 +930,13 @@ def _get_brand_icon_rgba(box_px):
 
 def render_dock_pil(width_px, height_px, orientation="vertical", scale=1.0,
                     open_states=None, dock_on_top=True, hover_key=None,
-                    active_keys=None, meal_school_name="", minimized=False, class_mode=False):
-    """초슬림 순백 아이콘 메뉴바(세로/가로 + 수업모드/업무모드 + 미니 접기)를 2배 슈퍼샘플링으로 렌더링합니다."""
-    keys = list(active_keys) if active_keys else list(DOCK_ORDER)
+                    active_keys=None, meal_school_name="", minimized=False, class_mode=False, layout_mode="single"):
+    """초슬림 순백 아이콘 메뉴바(1줄/2줄/서랍 + 수업모드/업무모드 + 미니 접기)를 2배 슈퍼샘플링으로 렌더링합니다."""
+    raw_keys = list(active_keys) if active_keys else list(DOCK_ORDER)
+    if not raw_keys:
+        raw_keys = ["calendar"]
+    drawer_cats = get_drawer_categories(raw_keys) if layout_mode == "drawer" else []
+    keys = [c[0] for c in drawer_cats] if layout_mode == "drawer" else raw_keys
     if not keys:
         keys = ["calendar"]
     w = max(44, int(width_px))
@@ -907,7 +978,7 @@ def render_dock_pil(width_px, height_px, orientation="vertical", scale=1.0,
         return img.convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
 
     boxes = compute_dock_hitboxes(
-        w, h, orientation=orientation, scale=scale, active_keys=keys, minimized=False
+        w, h, orientation=orientation, scale=scale, active_keys=raw_keys, minimized=False, layout_mode=layout_mode
     )
 
     # 1) 상단(또는 좌측) × 미니 접기 버튼
@@ -931,10 +1002,19 @@ def render_dock_pil(width_px, height_px, orientation="vertical", scale=1.0,
         draw.line([(round(42 * s), round(12 * s)), (round(42 * s), H - round(12 * s))], fill=div_col, width=max(1, round(1 * s)))
         draw.line([(W - round(78 * s), round(12 * s)), (W - round(78 * s), H - round(12 * s))], fill=div_col, width=max(1, round(1 * s)))
 
-    # 2) 중앙 활성 앱/도구 아이콘들 (글자 없이 초간결 아이콘만!)
+    # 2) 중앙 활성 앱/도구 아이콘들 (또는 서랍 폴더 아이콘들)
+    cat_members_map = {c[0]: c[4] for c in drawer_cats}
     for key in keys:
-        meta = WIDGETS[key]
-        is_open = bool(open_states.get(key, False))
+        is_cat = key in DOCK_CAT_MAP
+        if is_cat:
+            _, _, c_rgb, c_tint, _ = DOCK_CAT_MAP[key]
+            members = cat_members_map.get(key, [])
+            is_open = any(bool(open_states.get(mk, False)) for mk in members)
+            rgb, tint_rgb = c_rgb, c_tint
+        else:
+            meta = WIDGETS[key]
+            is_open = bool(open_states.get(key, False))
+            rgb, tint_rgb = meta["rgb"], meta["tint_rgb"]
         is_hov = hover_key == key
         x1, y1, x2, y2 = [v * ss for v in boxes[key]]
         rad = round(9 * s)
@@ -943,8 +1023,8 @@ def render_dock_pil(width_px, height_px, orientation="vertical", scale=1.0,
             draw.rounded_rectangle(
                 (x1, y1, x2, y2),
                 radius=rad,
-                fill=(*meta["tint_rgb"], 255),
-                outline=(*meta["rgb"], 140),
+                fill=(*tint_rgb, 255),
+                outline=(*rgb, 140),
                 width=max(2, round(1.2 * s)),
             )
         elif is_hov:
@@ -954,18 +1034,20 @@ def render_dock_pil(width_px, height_px, orientation="vertical", scale=1.0,
                 fill=(241, 244, 249, 255),
             )
 
-        icon_sz = round(22 * s)
+        icon_sz = round(24 * s) if is_cat else round(22 * s)
         ix = x1 + ((x2 - x1) - icon_sz) // 2
         iy = y1 + ((y2 - y1) - icon_sz) // 2
-        img.alpha_composite(get_widget_icon_rgba(key, icon_sz), (ix, iy))
+        if is_cat:
+            img.alpha_composite(_get_category_folder_icon_rgba(key, cat_members_map.get(key, []), icon_sz), (ix, iy))
+        else:
+            img.alpha_composite(get_widget_icon_rgba(key, icon_sz), (ix, iy))
 
-        # 열려 있는 기능은 우측 하단에 깔끔한 미니 활성 점 표시
         if is_open:
             dr = round(2.6 * s)
             dcx = x2 - round(4.5 * s)
             dcy = y2 - round(4.5 * s)
             draw.ellipse((dcx - dr - 1, dcy - dr - 1, dcx + dr + 1, dcy + dr + 1), fill=(255, 255, 255, 255))
-            draw.ellipse((dcx - dr, dcy - dr, dcx + dr, dcy + dr), fill=(*meta["rgb"], 255))
+            draw.ellipse((dcx - dr, dcy - dr, dcx + dr, dcy + dr), fill=(*rgb, 255))
 
     # 3) 하단 [수업] / [업무] 원클릭 모드 전환 알약 버튼
     mx1, my1, mx2, my2 = [v * ss for v in boxes["dock_mode"]]
@@ -1265,6 +1347,122 @@ class DockTooltipPopup:
             self._visible = False
 
 
+class DockDrawerPopup:
+    """서랍 모드에서 카테고리 폴더 클릭 시 바 바로 옆에 열리는 순백 화이트 카드 서랍 팝업."""
+
+    def __init__(self, dock):
+        self.dock = dock
+        self.form = None
+        self.cur_cat = None
+
+    def close(self):
+        if self.form is not None and not self.form.IsDisposed:
+            try:
+                self.form.Close()
+            except Exception:
+                pass
+        self.form = None
+        self.cur_cat = None
+
+    def toggle(self, cat_id, btn_rect):
+        if self.form is not None and not self.form.IsDisposed and self.form.Visible and self.cur_cat == cat_id:
+            self.close()
+            return
+        self.close()
+        if cat_id not in DOCK_CAT_MAP:
+            return
+        active_set = set(self.dock.active_keys())
+        _, title, rgb, tint, all_members = DOCK_CAT_MAP[cat_id]
+        members = [k for k in all_members if k in active_set]
+        if not members:
+            return
+
+        import System.Drawing as SD
+        import System.Windows.Forms as WF
+
+        cols = 2
+        rows = (len(members) + cols - 1) // cols
+        cell_w, cell_h = 132, 40
+        pad, gap = 10, 6
+        hdr_h = 30
+        pw = pad * 2 + cols * cell_w + (cols - 1) * gap
+        ph = pad * 2 + hdr_h + rows * cell_h + max(0, rows - 1) * gap
+
+        f = WF.Form()
+        f.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
+        f.StartPosition = WF.FormStartPosition.Manual
+        f.ShowInTaskbar = False
+        f.TopMost = True
+        f.KeyPreview = True
+        f.BackColor = SD.Color.White
+        f.Size = SD.Size(pw, ph)
+
+        def _on_paint(s, e):
+            pen = SD.Pen(SD.Color.FromArgb(203, 213, 225), 1.5)
+            e.Graphics.DrawRectangle(pen, 0, 0, f.Width - 1, f.Height - 1)
+            pen.Dispose()
+
+        f.Paint += _on_paint
+        f.Deactivate += lambda s, e: self.close()
+        f.KeyDown += lambda s, e: self.close() if e.KeyCode == WF.Keys.Escape else None
+
+        lbl = WF.Label()
+        lbl.Text = title
+        lbl.Font = SD.Font("Malgun Gothic", 9.0, SD.FontStyle.Bold)
+        lbl.ForeColor = SD.Color.FromArgb(*rgb)
+        lbl.Location = SD.Point(pad + 2, pad)
+        lbl.Size = SD.Size(pw - pad * 2, 22)
+        f.Controls.Add(lbl)
+
+        for idx, mk in enumerate(members):
+            r, c = idx // cols, idx % cols
+            bx = pad + c * (cell_w + gap)
+            by = pad + hdr_h + r * (cell_h + gap)
+            meta = WIDGETS[mk]
+            btn = WF.Button()
+            btn.FlatStyle = WF.FlatStyle.Flat
+            btn.FlatAppearance.BorderSize = 1
+            btn.FlatAppearance.BorderColor = SD.Color.FromArgb(226, 232, 240)
+            btn.FlatAppearance.MouseOverBackColor = SD.Color.FromArgb(*meta["tint_rgb"])
+            btn.BackColor = SD.Color.FromArgb(248, 250, 252)
+            btn.ForeColor = SD.Color.FromArgb(15, 23, 42)
+            btn.Font = SD.Font("Malgun Gothic", 8.6, SD.FontStyle.Bold)
+            btn.Text = "  " + meta.get("short", meta["title"])
+            btn.TextAlign = SD.ContentAlignment.MiddleLeft
+            btn.ImageAlign = SD.ContentAlignment.MiddleLeft
+            btn.TextImageRelation = WF.TextImageRelation.ImageBeforeText
+            btn.Padding = WF.Padding(6, 0, 4, 0)
+            btn.Location = SD.Point(bx, by)
+            btn.Size = SD.Size(cell_w, cell_h)
+            btn.Cursor = WF.Cursors.Hand
+            try:
+                btn.Image = pil_to_net_bitmap(get_widget_icon_rgba(mk, 22))
+            except Exception:
+                pass
+            btn.Click += (lambda key: (lambda s, e: (self.close(), self.dock.trigger_key(key))))(mk)
+            f.Controls.Add(btn)
+
+        bx0, by0, bw0, bh0 = btn_rect
+        scr = WF.Screen.FromPoint(SD.Point(bx0 + bw0 // 2, by0 + bh0 // 2))
+        wa = scr.WorkingArea
+        orient = self.dock.conf.get("orientation", "vertical")
+        if orient == "vertical":
+            px = (bx0 - pw - 8) if (bx0 + bw0 // 2) > (wa.Left + wa.Width // 2) else (bx0 + bw0 + 8)
+            py = by0
+        else:
+            px = bx0
+            py = (by0 - ph - 8) if (by0 + bh0 // 2) > (wa.Top + wa.Height // 2) else (by0 + bh0 + 8)
+        px = max(wa.Left + 6, min(wa.Right - pw - 6, int(px)))
+        py = max(wa.Top + 6, min(wa.Bottom - ph - 6, int(py)))
+        f.Location = SD.Point(px, py)
+
+        self.form = f
+        self.cur_cat = cat_id
+        f.Show()
+        apply_rounded_corners(f.Handle.ToInt64())
+        f.Activate()
+
+
 # ---------------------------------------------------------------- 통합 런처 바 (순수 WinForms 창)
 class UnifiedDock:
     """활성화된 위젯과 교실 도구를 하나로 묶어주는 동적 메인 런처 바 창."""
@@ -1293,11 +1491,26 @@ class UnifiedDock:
     def active_keys(self):
         return get_active_dock_keys(self.app.cfg, class_mode=getattr(self.app, "class_mode", False))
 
+    def layout_mode(self):
+        m = self.conf.get("layout_mode", "double")
+        return m if m in ("single", "double", "drawer") else "double"
+
+    def set_layout_mode(self, mode):
+        if mode not in ("single", "double", "drawer"):
+            return
+        if hasattr(self, "drawer_popup") and self.drawer_popup:
+            self.drawer_popup.close()
+        self.conf["layout_mode"] = mode
+        self.resize_and_redraw()
+        self.app.schedule_save()
+        self.app.refresh_tray()
+
     def phys_size(self):
         lw, lh = calc_dock_logical_size(
             self.active_keys(),
             self.conf.get("orientation", "vertical"),
             minimized=bool(self.conf.get("minimized", False)),
+            layout_mode=self.layout_mode(),
         )
         return round(lw * self.scale), round(lh * self.scale)
 
@@ -1327,6 +1540,7 @@ class UnifiedDock:
             self.scale,
             active_keys=self.active_keys(),
             minimized=bool(self.conf.get("minimized", False)),
+            layout_mode=self.layout_mode(),
         )
         if key in boxes:
             x1, y1, x2, y2 = boxes[key]
@@ -1344,6 +1558,8 @@ class UnifiedDock:
             return "업무 모드 (클릭 시 수업 모드 전환 · 개인창 숨김)"
         if key == "dock_settings":
             return "기능 추가 · 맞춤 설정 (+)"
+        if key in DOCK_CAT_MAP:
+            return f"{DOCK_CAT_MAP[key][1]} 서랍 열기"
         if key == "meal":
             sn = (self.app.cfg.get("widgets", {}).get("meal", {}).get("school_name") or "").strip()
             return f"{sn} 오늘의 급식" if sn else "오늘의 급식"
@@ -1381,6 +1597,7 @@ class UnifiedDock:
         form.Controls.Add(pic)
 
         self.dock_tip = DockTooltipPopup()
+        self.drawer_popup = DockDrawerPopup(self)
 
         self.form = form
         self.pic = pic
@@ -1399,6 +1616,7 @@ class UnifiedDock:
                 self.scale,
                 active_keys=self.active_keys(),
                 minimized=bool(self.conf.get("minimized", False)),
+                layout_mode=self.layout_mode(),
             )
             for k, (x1, y1, x2, y2) in boxes.items():
                 if x1 <= x <= x2 and y1 <= y <= y2:
@@ -1473,41 +1691,17 @@ class UnifiedDock:
                 return
 
             if ck == "dock_collapse" or ck == "dock_expand":
+                if self.drawer_popup:
+                    self.drawer_popup.close()
                 self.toggle_minimized()
             elif ck == "dock_mode":
+                if self.drawer_popup:
+                    self.drawer_popup.close()
                 self.app.toggle_class_mode()
-            elif ck in WEB_WIDGET_ORDER:
-                self.app.widgets[ck].toggle_collapsed()
-            elif ck == "quicknote" and self.app.quick_note:
-                self.app.quick_note.toggle_collapsed()
-            elif ck == "memo" and self.app.sticky_memo:
-                self.app.sticky_memo.toggle_from_dock()
-            elif ck == "timer" and self.app.classroom_tools:
-                self.app.classroom_tools.toggle_timer()
-            elif ck == "timetable" and self.app.classroom_tools:
-                self.app.classroom_tools.toggle_timetable()
-            elif ck == "picker" and self.app.classroom_tools:
-                self.app.classroom_tools.toggle_picker()
-            elif ck == "seat" and self.app.classroom_tools:
-                self.app.classroom_tools.toggle_seat()
-            elif ck == "notice" and self.app.classroom_tools:
-                self.app.classroom_tools.toggle_notice()
-            elif ck == "magic" and getattr(self.app, "class_magic", None):
-                self.app.class_magic.toggle()
-            elif ck == "snippets" and self.app.classroom_tools:
-                self.app.classroom_tools.toggle_snippets()
-            elif ck == "converter" and self.app.doc_toolkit:
-                self.app.doc_toolkit.toggle()
-            elif ck == "capture" and self.app.classroom_tools:
-                self.app.classroom_tools.start_capture_to_panseo()
-            elif ck in TOOL_ORDER:
-                self.app.tools[ck].trigger()
-            elif ck == "dock_settings":
-                self.app.open_setup_wizard()
-            elif ck == "dock_orient":
-                self.toggle_orientation()
-            elif ck == "dock_pin":
-                self.toggle_pin()
+            elif ck in DOCK_CAT_MAP:
+                self.drawer_popup.toggle(ck, self.button_screen_rect(ck))
+            else:
+                self.trigger_key(ck)
 
         pic.MouseMove += self._keep(on_move)
         pic.MouseLeave += self._keep(on_leave)
@@ -1515,6 +1709,42 @@ class UnifiedDock:
         pic.MouseUp += self._keep(on_up)
 
         self.redraw_ui()
+
+    def trigger_key(self, ck):
+        if not ck:
+            return
+        if ck in WEB_WIDGET_ORDER:
+            self.app.widgets[ck].toggle_collapsed()
+        elif ck == "quicknote" and self.app.quick_note:
+            self.app.quick_note.toggle_collapsed()
+        elif ck == "memo" and self.app.sticky_memo:
+            self.app.sticky_memo.toggle_from_dock()
+        elif ck == "timer" and self.app.classroom_tools:
+            self.app.classroom_tools.toggle_timer()
+        elif ck == "timetable" and self.app.classroom_tools:
+            self.app.classroom_tools.toggle_timetable()
+        elif ck == "picker" and self.app.classroom_tools:
+            self.app.classroom_tools.toggle_picker()
+        elif ck == "seat" and self.app.classroom_tools:
+            self.app.classroom_tools.toggle_seat()
+        elif ck == "notice" and self.app.classroom_tools:
+            self.app.classroom_tools.toggle_notice()
+        elif ck == "magic" and getattr(self.app, "class_magic", None):
+            self.app.class_magic.toggle()
+        elif ck == "snippets" and self.app.classroom_tools:
+            self.app.classroom_tools.toggle_snippets()
+        elif ck == "converter" and self.app.doc_toolkit:
+            self.app.doc_toolkit.toggle()
+        elif ck == "capture" and self.app.classroom_tools:
+            self.app.classroom_tools.start_capture_to_panseo()
+        elif ck in TOOL_ORDER:
+            self.app.tools[ck].trigger()
+        elif ck == "dock_settings":
+            self.app.open_setup_wizard()
+        elif ck == "dock_orient":
+            self.toggle_orientation()
+        elif ck == "dock_pin":
+            self.toggle_pin()
 
     def toggle_minimized(self):
         self.conf["minimized"] = not bool(self.conf.get("minimized", False))
@@ -1565,6 +1795,7 @@ class UnifiedDock:
             meal_school_name=meal_school,
             minimized=bool(self.conf.get("minimized", False)),
             class_mode=bool(getattr(self.app, "class_mode", False)),
+            layout_mode=self.layout_mode(),
         )
         bmp = pil_to_net_bitmap(pil_img)
         old = self.pic.Image
@@ -1630,6 +1861,11 @@ class UnifiedDock:
             self.app.toggle_class_mode,
             checked=self.app.class_mode,
         )
+        menu.Items.Add(WF.ToolStripSeparator())
+        lm = self.layout_mode()
+        add_item("📐 바 모양: 2줄 (콤팩트 · 추천)", lambda: self.set_layout_mode("double"), checked=(lm == "double"))
+        add_item("📐 바 모양: 카테고리 서랍 (초미니)", lambda: self.set_layout_mode("drawer"), checked=(lm == "drawer"))
+        add_item("📐 바 모양: 1줄 (슬림)", lambda: self.set_layout_mode("single"), checked=(lm == "single"))
         menu.Items.Add(WF.ToolStripSeparator())
 
         for k in WEB_WIDGET_ORDER:
@@ -4938,6 +5174,9 @@ class App:
         items += [
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("▲ 열린 창 모두 접기", self.collapse_all),
+            pystray.MenuItem("📐 바 모양: 2줄 (콤팩트)", lambda: self.dock.set_layout_mode("double"), checked=lambda item: self.dock.layout_mode() == "double"),
+            pystray.MenuItem("📐 바 모양: 카테고리 서랍 (초미니)", lambda: self.dock.set_layout_mode("drawer"), checked=lambda item: self.dock.layout_mode() == "drawer"),
+            pystray.MenuItem("📐 바 모양: 1줄 (슬림)", lambda: self.dock.set_layout_mode("single"), checked=lambda item: self.dock.layout_mode() == "single"),
             pystray.MenuItem("⇅ 런처 바 가로/세로 전환", lambda: self.dock.toggle_orientation()),
             pystray.MenuItem(
                 "📌 런처 바 항상 위에 띄우기",
