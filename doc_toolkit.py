@@ -66,6 +66,19 @@ def convert_office_to_pdf(src_path, dst_pdf):
     s_esc = src_abs.replace("'", "''")
     d_esc = dst_abs.replace("'", "''")
 
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"):
+        img = ImageOps.exif_transpose(Image.open(src_abs))
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode == "P":
+                img = img.convert("RGBA")
+            bg.paste(img, mask=img.split()[-1] if img.mode in ("RGBA", "LA") else None)
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        img.save(dst_abs, format="PDF", resolution=150.0)
+        return dst_abs
+
     if ext in (".hwp", ".hwpx"):
         ps = (
             "$ErrorActionPreference='Stop'; "
@@ -205,14 +218,43 @@ def split_or_extract_pdf(pdf_path, out_dir, range_spec=""):
     return out_files
 
 
+def _to_rgb_for_export(img):
+    if img.mode in ("RGBA", "LA", "P"):
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        if img.mode == "P":
+            img = img.convert("RGBA")
+        bg.paste(img, mask=img.split()[-1] if img.mode in ("RGBA", "LA") else None)
+        return bg
+    if img.mode != "RGB":
+        return img.convert("RGB")
+    return img
+
+
 def batch_convert_images(paths, out_dir, fmt="JPEG", max_width=0, quality=82):
-    """여러 이미지를 포맷 변환 · 크기 조절 · 용량 최적화합니다."""
+    """여러 이미지를 포맷 변환(JPG/PNG/WEBP/PDF 합치기/PDF 각각) · 크기 조절 · 용량 최적화합니다."""
     os.makedirs(out_dir, exist_ok=True)
-    ext_map = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
+    ext_map = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "PDF_EACH": ".pdf"}
     out_ext = ext_map.get(fmt, ".jpg")
     before_bytes = 0
     after_bytes = 0
     out_files = []
+
+    if fmt == "PDF_MERGE":
+        rgb_imgs = []
+        for p in paths:
+            before_bytes += os.path.getsize(p)
+            img = ImageOps.exif_transpose(Image.open(p))
+            if max_width > 0 and img.width > max_width:
+                nh = max(1, round(img.height * max_width / img.width))
+                img = img.resize((max_width, nh), Image.Resampling.LANCZOS)
+            rgb_imgs.append(_to_rgb_for_export(img))
+        if not rgb_imgs:
+            return [], 0, 0
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        dst = os.path.join(out_dir, f"이미지합본_{ts}.pdf")
+        rgb_imgs[0].save(dst, format="PDF", save_all=True, append_images=rgb_imgs[1:], resolution=150.0)
+        after_bytes = os.path.getsize(dst)
+        return [dst], before_bytes, after_bytes
 
     for p in paths:
         before_bytes += os.path.getsize(p)
@@ -228,17 +270,11 @@ def batch_convert_images(paths, out_dir, fmt="JPEG", max_width=0, quality=82):
             dst = os.path.join(out_dir, f"{stem}_변환{out_ext}")
 
         if fmt == "JPEG":
-            if img.mode in ("RGBA", "LA", "P"):
-                bg = Image.new("RGB", img.size, (255, 255, 255))
-                if img.mode == "P":
-                    img = img.convert("RGBA")
-                bg.paste(img, mask=img.split()[-1] if img.mode in ("RGBA", "LA") else None)
-                img = bg
-            elif img.mode != "RGB":
-                img = img.convert("RGB")
-            img.save(dst, format="JPEG", quality=int(quality), optimize=True)
+            _to_rgb_for_export(img).save(dst, format="JPEG", quality=int(quality), optimize=True)
         elif fmt == "WEBP":
             img.save(dst, format="WEBP", quality=int(quality), method=4)
+        elif fmt == "PDF_EACH":
+            _to_rgb_for_export(img).save(dst, format="PDF", resolution=150.0)
         else:
             img.save(dst, format="PNG", optimize=True)
 
@@ -1238,10 +1274,10 @@ class DocToolkitForm(WF.Form):
 
         self.cmb_img_fmt = WF.ComboBox()
         self.cmb_img_fmt.DropDownStyle = WF.ComboBoxStyle.DropDownList
-        self.cmb_img_fmt.Font = SD.Font("Malgun Gothic", 8.8)
-        self.cmb_img_fmt.Location = SD.Point(186, 308)
-        self.cmb_img_fmt.Size = SD.Size(134, 24)
-        for it in ("JPG (용량 절약)", "PNG (무손실)", "WEBP (초경량)"):
+        self.cmb_img_fmt.Font = SD.Font("Malgun Gothic", 8.6)
+        self.cmb_img_fmt.Location = SD.Point(178, 308)
+        self.cmb_img_fmt.Size = SD.Size(148, 24)
+        for it in ("JPG (용량 절약)", "PNG (무손실)", "WEBP (초경량)", "PDF 하나로 합치기", "PDF 각각 변환"):
             self.cmb_img_fmt.Items.Add(it)
         self.cmb_img_fmt.SelectedIndex = 0
         pnl.Controls.Add(self.cmb_img_fmt)
@@ -1286,7 +1322,7 @@ class DocToolkitForm(WF.Form):
         if not files:
             self._img_add_files(s, e)
             return
-        fmt = ["JPEG", "PNG", "WEBP"][self.cmb_img_fmt.SelectedIndex]
+        fmt = ["JPEG", "PNG", "WEBP", "PDF_MERGE", "PDF_EACH"][self.cmb_img_fmt.SelectedIndex]
         max_w = [0, 1920, 1280, 800][self.cmb_img_w.SelectedIndex]
         qual = [90, 80, 65][self.cmb_img_q.SelectedIndex]
         out_dir = os.path.join(os.path.dirname(files[0]), "쌤데스크_이미지변환")
@@ -1297,8 +1333,13 @@ class DocToolkitForm(WF.Form):
         def _worker():
             try:
                 outs, b_sz, a_sz = batch_convert_images(files, out_dir, fmt=fmt, max_width=max_w, quality=qual)
-                pct = int(round((1.0 - a_sz / b_sz) * 100)) if b_sz > 0 else 0
-                msg = f"✓ {len(outs)}장 변환 완료! ({b_sz/1024/1024:.1f}MB → {a_sz/1024/1024:.1f}MB, {pct}% 절감)"
+                if fmt == "PDF_MERGE":
+                    msg = f"✓ 이미지 {len(files)}장을 PDF 1개로 합쳤습니다! ({a_sz/1024/1024:.2f}MB)"
+                elif fmt == "PDF_EACH":
+                    msg = f"✓ 이미지 {len(outs)}장을 각각 PDF로 변환했습니다!"
+                else:
+                    pct = int(round((1.0 - a_sz / b_sz) * 100)) if b_sz > 0 else 0
+                    msg = f"✓ {len(outs)}장 변환 완료! ({b_sz/1024/1024:.1f}MB → {a_sz/1024/1024:.1f}MB, {pct}% 절감)"
                 self._set_status(msg, out_dir)
             except Exception as ex:
                 self._set_status(f"변환 오류: {ex}")
