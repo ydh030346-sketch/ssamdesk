@@ -817,7 +817,6 @@ class VisualTimerForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
-        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         # ── 상단 헤더 ──
@@ -2624,7 +2623,6 @@ class TvTimetableForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
-        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         self.Size = SD.Size(370, 560)
@@ -2928,7 +2926,6 @@ class SnippetsForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
-        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         # ── 상단 헤더 ──
@@ -3420,7 +3417,6 @@ class RandomPickerForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
-        self._bind_timetable_drag_drop()
 
     def _pconf(self):
         return self.manager.data.setdefault("picker", {

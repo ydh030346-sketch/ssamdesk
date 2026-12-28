@@ -679,16 +679,17 @@ def parse_items_from_ocr_text(ocr_text):
                     prices = [a, c]
 
         # 같은 줄에 텍스트(품명)와 가격이 함께 있는 경우
-        name_part = ln
+        name_part = _strip_cart_noise(ln)
         # 연번 제거 ("1.", "1)", "1 ")
         name_part = re.sub(r"^\s*\d{1,2}\s*[.)]?\s+", "", name_part)
-        # 가격/수량 부분 제거해서 순수 품명 추출
+        # 가격/수량/할인 부분 제거해서 순수 품명 추출
         name_part = won_re.sub(" ", name_part)
         name_part = price_re.sub(" ", name_part)
         name_part = qty_unit_re.sub(" ", name_part)
         name_part = x_qty_re.sub(" ", name_part)
+        name_part = re.sub(r"\([^)]*할인[^)]*\)", " ", name_part)
         name_part = re.sub(r"\b\d+\b", " ", name_part)
-        name_part = re.sub(r"[|·•/\\]+", " ", name_part)
+        name_part = re.sub(r"[|·•/\\+%]+", " ", name_part)
         name_part = re.sub(r"\s+", " ", name_part).strip(" -,:;[]()")
 
         if prices:
@@ -718,7 +719,19 @@ def parse_items_from_ocr_text(ocr_text):
                     u_price = p_only
                     amt = p_only
 
-            item_name = name_part if len(name_part) >= 2 else pending_name
+            # 직전 줄에 깨끗한 상품명(pending_name)이 있고 현재 줄이 할인/정가 가격줄이면 pending_name 우선!
+            is_price_meta_line = bool(re.search(r"할인|%|적립|포인트|\[P\]|\bP\b", ln, re.IGNORECASE))
+            kr_pending = len(re.findall(r"[가-힣]", pending_name))
+            kr_cur = len(re.findall(r"[가-힣]", name_part))
+            if pending_name and (is_price_meta_line or kr_pending >= kr_cur):
+                item_name = pending_name
+            else:
+                item_name = name_part if len(name_part) >= 2 else pending_name
+
+            if "[도서]" in item_name or "도서" in pending_name:
+                unit = "권"
+            item_name = re.sub(r"\[(?:도서|문구|교구|무료배송)\]\s*", "", item_name).strip()
+
             if item_name and len(item_name) >= 2:
                 items.append(normalize_item({
                     "name": item_name,
