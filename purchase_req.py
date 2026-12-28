@@ -20,6 +20,8 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+from xml.sax.saxutils import escape as _xml_escape
 
 try:
     from PIL import Image, ImageGrab
@@ -127,6 +129,168 @@ def normalize_item(raw):
         "unit_price": unit_price,
         "amount": amount,
     }
+
+
+def build_edufine_summary_text(items, shipping=0, vendor="", purpose=""):
+    """아이스크림몰 스타일의 K-에듀파인 품의기안 '개요' 간결 서식을 생성합니다."""
+    clean_items = [normalize_item(it) for it in (items or []) if str(it.get("name") or "").strip()]
+    shipping = max(0, _safe_int(shipping, 0))
+    grand_total = sum(it["amount"] for it in clean_items) + shipping
+
+    if not clean_items:
+        item_summary = "(품목을 추가하거나 스샷/텍스트를 넣어주세요)"
+    elif len(clean_items) == 1:
+        it0 = clean_items[0]
+        item_summary = f"{it0['name']} ({it0['spec']})" if it0["spec"] else it0["name"]
+    else:
+        item_summary = f"{clean_items[0]['name']} 외 {len(clean_items) - 1}건"
+
+    vendor_txt = (vendor or "").strip() or "(구입처 입력)"
+    lines = [
+        "1. 다음과 같이 구입하고자 합니다.",
+        "  가. 내용",
+        f"    1) 구입품목 : {item_summary}",
+        f"    2) 구입예산 : {grand_total:,}원",
+        f"    3) 구 매 처 : {vendor_txt}",
+    ]
+    return "\r\n".join(lines)
+
+
+def save_edufine_upload_xlsx(path, items, shipping=0):
+    """
+    K-에듀파인 '품목내역 파일 업로드' 전용 엑셀(.xlsx) 파일을 순수 파이썬으로 생성합니다.
+    - 시트명: 품목내역
+    - 헤더(A1:D1, 회색 #CFCFCF): 내용 | 규격 | 수량 | 단가
+    - 수량(C), 단가(D)는 에듀파인 업로드 호환을 위해 숫자 셀로 기록합니다.
+    """
+    clean_items = [normalize_item(it) for it in (items or []) if str(it.get("name") or "").strip()]
+    shipping = max(0, _safe_int(shipping, 0))
+
+    rows_data = []
+    for it in clean_items:
+        rows_data.append((it["name"], it["spec"], int(it["qty"]), int(it["unit_price"])))
+    if shipping > 0:
+        rows_data.append(("배송비", "", 1, int(shipping)))
+
+    def str_cell(ref, text, style_id):
+        val = _xml_escape(str(text or ""))
+        return f'<c r="{ref}" t="inlineStr" s="{style_id}"><is><t>{val}</t></is></c>'
+
+    def num_cell(ref, num, style_id):
+        return f'<c r="{ref}" s="{style_id}"><v>{int(num)}</v></c>'
+
+    sheet_rows = [
+        '<row r="1" ht="22" customHeight="1">'
+        + str_cell("A1", "내용", 1)
+        + str_cell("B1", "규격", 1)
+        + str_cell("C1", "수량", 1)
+        + str_cell("D1", "단가", 1)
+        + "</row>"
+    ]
+    for idx, (name, spec, qty, up) in enumerate(rows_data, 2):
+        sheet_rows.append(
+            f'<row r="{idx}" ht="20" customHeight="1">'
+            + str_cell(f"A{idx}", name, 2)
+            + str_cell(f"B{idx}", spec, 2)
+            + num_cell(f"C{idx}", qty, 3)
+            + num_cell(f"D{idx}", up, 3)
+            + "</row>"
+        )
+
+    last_row = max(1, len(rows_data) + 1)
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<dimension ref="A1:D{last_row}"/>'
+        '<cols>'
+        '<col min="1" max="1" width="48" customWidth="1"/>'
+        '<col min="2" max="2" width="18" customWidth="1"/>'
+        '<col min="3" max="3" width="10" customWidth="1"/>'
+        '<col min="4" max="4" width="14" customWidth="1"/>'
+        '</cols>'
+        '<sheetData>'
+        + "".join(sheet_rows)
+        + '</sheetData>'
+        '</worksheet>'
+    )
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2">'
+        '<font><sz val="10"/><name val="맑은 고딕"/></font>'
+        '<font><b/><sz val="10"/><name val="맑은 고딕"/></font>'
+        '</fonts>'
+        '<fills count="3">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFCFCFCF"/><bgColor indexed="64"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="2">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        '<border>'
+        '<left style="thin"><color rgb="FFD0D7DE"/></left>'
+        '<right style="thin"><color rgb="FFD0D7DE"/></right>'
+        '<top style="thin"><color rgb="FFD0D7DE"/></top>'
+        '<bottom style="thin"><color rgb="FFD0D7DE"/></bottom>'
+        '<diagonal/>'
+        '</border>'
+        '</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="4">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">'
+        '<alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">'
+        '<alignment horizontal="left" vertical="center"/></xf>'
+        '<xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1">'
+        '<alignment horizontal="right" vertical="center"/></xf>'
+        '</cellXfs>'
+        '</styleSheet>'
+    )
+
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '</Types>'
+    )
+
+    rels_root = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="품목내역" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>'
+    )
+
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>'
+    )
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", rels_root)
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        zf.writestr("xl/styles.xml", styles_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return path
 
 
 def build_poomui_text(items, shipping=0, related="", purpose="", budget_subject="", vendor="", delivery="", vat_included=True):
@@ -829,6 +993,8 @@ class PurchaseReqForm:
         self.tb_vendor = None
         self.tb_delivery = None
         self.chk_vat = None
+        self.rb_edufine = None
+        self.rb_detail = None
         self.tb_preview = None
         self.lbl_status = None
 
@@ -927,16 +1093,25 @@ class PurchaseReqForm:
         ship = max(0, _safe_int(self.tb_shipping.Text if self.tb_shipping else "0", 0))
         total = sum(it["amount"] for it in items) + ship
         self.lbl_total.Text = f"합계: {format_korean_budget(total)}"
-        txt = build_poomui_text(
-            items,
-            shipping=ship,
-            related=self.tb_related.Text,
-            purpose=self.tb_purpose.Text,
-            budget_subject=self.tb_budget.Text,
-            vendor=self.tb_vendor.Text,
-            delivery=self.tb_delivery.Text,
-            vat_included=bool(self.chk_vat.Checked),
-        )
+        use_edufine = bool(self.rb_edufine is not None and not self.rb_edufine.IsDisposed and self.rb_edufine.Checked)
+        if use_edufine:
+            txt = build_edufine_summary_text(
+                items,
+                shipping=ship,
+                vendor=self.tb_vendor.Text,
+                purpose=self.tb_purpose.Text,
+            )
+        else:
+            txt = build_poomui_text(
+                items,
+                shipping=ship,
+                related=self.tb_related.Text,
+                purpose=self.tb_purpose.Text,
+                budget_subject=self.tb_budget.Text,
+                vendor=self.tb_vendor.Text,
+                delivery=self.tb_delivery.Text,
+                vat_included=bool(self.chk_vat.Checked),
+            )
         self.tb_preview.Text = txt
 
     def _populate_items(self, items, shipping=None, vendor=None, engine_label=None):
@@ -1499,33 +1674,82 @@ class PurchaseReqForm:
         self.tb_vendor = add_field("구입처", 92, "")
         self.tb_delivery = add_field("납품 장소", 122, ctx["delivery"])
 
-        # 3) 하단 복사/저장 버튼 바
+        # 2-1) 서식 모드 선택 바 (아이스크림몰 에듀파인 개요형 / 상세 공문형)
+        mbar = WF.Panel()
+        mbar.Dock = WF.DockStyle.Top
+        mbar.Height = 30
+
+        rb_ef = WF.RadioButton()
+        rb_ef.Text = "에듀파인 개요형 (아이스크림몰 스타일 · 추천)"
+        rb_ef.Checked = True
+        rb_ef.AutoSize = True
+        rb_ef.Location = SD.Point(2, 5)
+        rb_ef.Font = SD.Font("맑은 고딕", 8.6, SD.FontStyle.Bold)
+        rb_ef.ForeColor = SD.Color.FromArgb(15, 118, 110)
+        rb_ef.CheckedChanged += self._keep(lambda s, e: self._update_preview())
+        self.rb_edufine = rb_ef
+
+        rb_dt = WF.RadioButton()
+        rb_dt.Text = "상세 공문형"
+        rb_dt.AutoSize = True
+        rb_dt.Location = SD.Point(290, 5)
+        rb_dt.Font = SD.Font("맑은 고딕", 8.6)
+        rb_dt.ForeColor = SD.Color.FromArgb(71, 85, 105)
+        rb_dt.CheckedChanged += self._keep(lambda s, e: self._update_preview())
+        self.rb_detail = rb_dt
+
+        mbar.Controls.Add(rb_ef)
+        mbar.Controls.Add(rb_dt)
+
+        # 3) 하단 복사/에듀파인 업로드 엑셀 저장 버튼 바
         bbar = WF.Panel()
         bbar.Dock = WF.DockStyle.Bottom
         bbar.Height = 46
         bbar.Padding = WF.Padding(0, 8, 0, 0)
 
         chk_vat = WF.CheckBox()
-        chk_vat.Text = "부가세 포함"
+        chk_vat.Text = "부가세"
         chk_vat.Checked = True
         chk_vat.AutoSize = True
         chk_vat.Location = SD.Point(0, 12)
         chk_vat.CheckedChanged += self._keep(lambda s, e: self._update_preview())
         self.chk_vat = chk_vat
 
-        b_copy_doc = mk_btn("📋 품의서 복사 (K-에듀파인)", (13, 148, 136), (255, 255, 255), 170, 34)
-        b_copy_doc.Location = SD.Point(86, 6)
+        b_copy_doc = mk_btn("📋 개요 내용복사", (13, 148, 136), (255, 255, 255), 118, 34)
+        b_copy_doc.Location = SD.Point(64, 6)
 
         def on_copy_doc(s, e):
             txt = self.tb_preview.Text
             if txt.strip():
                 WF.Clipboard.SetText(txt)
-                self.set_status("✅ K-에듀파인 품의서 본문이 클립보드에 복사되었습니다! (바로 Ctrl+V)")
+                self.set_status("✅ K-에듀파인 개요 내용이 클립보드에 복사되었습니다! (개요 칸에 바로 Ctrl+V)")
 
         b_copy_doc.Click += self._keep(on_copy_doc)
 
-        b_copy_tsv = mk_btn("📊 표 복사", (2, 132, 199), (255, 255, 255), 74, 34)
-        b_copy_tsv.Location = SD.Point(260, 6)
+        b_xlsx = mk_btn("📥 에듀파인 업로드(.xlsx)", (37, 99, 235), (255, 255, 255), 162, 34)
+        b_xlsx.Location = SD.Point(186, 6)
+
+        def on_save_xlsx(s, e):
+            items_now = self._collect_items_from_grid()
+            if not items_now:
+                self.set_status("저장할 품목이 없습니다. 먼저 물품을 추가하거나 스샷/텍스트를 넣어주세요!", is_error=True)
+                return
+            sfd = WF.SaveFileDialog()
+            sfd.Title = "K-에듀파인 품목내역 업로드 양식(.xlsx) 저장"
+            sfd.Filter = "K-에듀파인 엑셀 업로드 양식 (*.xlsx)|*.xlsx|엑셀 CSV (*.csv)|*.csv"
+            sfd.FileName = f"에듀파인_품목내역_{datetime.date.today().strftime('%Y%m%d')}.xlsx"
+            if sfd.ShowDialog(f) == WF.DialogResult.OK:
+                if sfd.FileName.lower().endswith(".csv"):
+                    save_csv_utf8_bom(sfd.FileName, items_now, self.tb_shipping.Text)
+                else:
+                    save_edufine_upload_xlsx(sfd.FileName, items_now, self.tb_shipping.Text)
+                self.set_status(f"✅ K-에듀파인 업로드 엑셀 저장 완료! ({os.path.basename(sfd.FileName)}) — 에듀파인 [파일 업로드]에 바로 올리세요!")
+            sfd.Dispose()
+
+        b_xlsx.Click += self._keep(on_save_xlsx)
+
+        b_copy_tsv = mk_btn("📊 표복사", (71, 85, 105), (255, 255, 255), 74, 34)
+        b_copy_tsv.Location = SD.Point(352, 6)
 
         def on_copy_tsv(s, e):
             tsv = build_tsv_table(self._collect_items_from_grid(), self.tb_shipping.Text)
@@ -1534,38 +1758,24 @@ class PurchaseReqForm:
 
         b_copy_tsv.Click += self._keep(on_copy_tsv)
 
-        b_csv = mk_btn("💾 엑셀저장", (71, 85, 105), (255, 255, 255), 88, 34)
-        b_csv.Location = SD.Point(338, 6)
-
-        def on_save_csv(s, e):
-            sfd = WF.SaveFileDialog()
-            sfd.Title = "물품 구입 내역서 저장 (엑셀 CSV)"
-            sfd.Filter = "엑셀 CSV 파일|*.csv"
-            sfd.FileName = f"물품구입내역서_{datetime.date.today().strftime('%Y%m%d')}.csv"
-            if sfd.ShowDialog(f) == WF.DialogResult.OK:
-                save_csv_utf8_bom(sfd.FileName, self._collect_items_from_grid(), self.tb_shipping.Text)
-                self.set_status(f"✅ 엑셀 내역서 저장 완료: {os.path.basename(sfd.FileName)}")
-            sfd.Dispose()
-
-        b_csv.Click += self._keep(on_save_csv)
-
         bbar.Controls.Add(chk_vat)
         bbar.Controls.Add(b_copy_doc)
+        bbar.Controls.Add(b_xlsx)
         bbar.Controls.Add(b_copy_tsv)
-        bbar.Controls.Add(b_csv)
 
         # 4) 실시간 품의서 미리보기 텍스트창
         tb_prev = WF.TextBox()
         tb_prev.Dock = WF.DockStyle.Fill
         tb_prev.Multiline = True
         tb_prev.ScrollBars = WF.ScrollBars.Vertical
-        tb_prev.Font = SD.Font("맑은 고딕", 9.3)
+        tb_prev.Font = SD.Font("맑은 고딕", 9.5)
         tb_prev.BackColor = SD.Color.White
         tb_prev.BorderStyle = WF.BorderStyle.FixedSingle
         self.tb_preview = tb_prev
 
         right.Controls.Add(tb_prev)
         right.Controls.Add(bbar)
+        right.Controls.Add(mbar)
         right.Controls.Add(form_pnl)
         right.Controls.Add(pbar)
 
