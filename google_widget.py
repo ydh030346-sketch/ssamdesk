@@ -2078,97 +2078,64 @@ class UnifiedDock:
         import System.Windows.Forms as WF
 
         menu = WF.ContextMenuStrip()
-        active = self.active_keys()
 
-        def add_item(text, callback, checked=False):
+        def make_item(text, callback=None, checked=False):
             item = WF.ToolStripMenuItem(text)
             item.Checked = bool(checked)
-            item.Click += self._keep(lambda s, e: callback())
-            menu.Items.Add(item)
+            if callback is not None:
+                item.Click += self._keep(lambda s, e: callback())
+            return item
 
-        add_item("⚙️ 쌤 데스크 맞춤 설정 (구글·노션·학교·기능 선택)", self.app.open_setup_wizard)
+        def add_item(text, callback, checked=False):
+            menu.Items.Add(make_item(text, callback, checked))
+
+        add_item("⚙️ 쌤 데스크 맞춤 설정 (기능 선택 · 계정)", self.app.open_setup_wizard)
         if getattr(self.app, "cloud_sync", None):
             add_item("☁️ PC 간 데이터 동기화 · 백업/복원", self.app.cloud_sync.open_dialog)
         if self.app.updater:
-            add_item("🔄 업데이트 확인 (GitHub · 공유폴더)", lambda: threading.Thread(target=self.app.updater.check_now, kwargs={"manual": True}, daemon=True).start())
+            add_item("🔄 업데이트 확인", lambda: threading.Thread(target=self.app.updater.check_now, kwargs={"manual": True}, daemon=True).start())
         add_item(
-            "💼 업무 모드로 복귀 (개인 창·메모 복원)" if self.app.class_mode else "🎬 수업 모드로 전환 (개인 창·메모 숨김)",
+            "💼 업무 모드로 복귀" if self.app.class_mode else "🎬 수업 모드로 전환 (개인 창 숨김)",
             self.app.toggle_class_mode,
             checked=self.app.class_mode,
         )
         menu.Items.Add(WF.ToolStripSeparator())
+
+        # 바 모양 서브메뉴
         lm = self.layout_mode()
-        add_item("📐 바 모양: 2줄 (콤팩트 · 추천)", lambda: self.set_layout_mode("double"), checked=(lm == "double"))
-        add_item("📐 바 모양: 카테고리 서랍 (초미니)", lambda: self.set_layout_mode("drawer"), checked=(lm == "drawer"))
-        add_item("📐 바 모양: 1줄 (슬림)", lambda: self.set_layout_mode("single"), checked=(lm == "single"))
-        menu.Items.Add(WF.ToolStripSeparator())
-
-        for k in WEB_WIDGET_ORDER:
-            if k not in active:
-                continue
-            w = self.app.widgets[k]
-            is_open = not w.conf.get("collapsed", True)
-            add_item(f"{w.display_title()}  ({'열림' if is_open else '접힘'})", w.toggle_collapsed, checked=is_open)
-
-        if "quicknote" in active and self.app.quick_note:
-            qn_open = bool(self.app.quick_note.visible)
-            add_item(f"노션 디지털 교무수첩  ({'열림' if qn_open else '접힘'})", self.app.quick_note.toggle_collapsed, checked=qn_open)
-
-        if "memo" in active and self.app.sticky_memo:
-            menu.Items.Add(WF.ToolStripSeparator())
-            add_item("📝 메모 홈 열기", self.app.sticky_memo.show_home, checked=bool(self.app.sticky_memo.home and self.app.sticky_memo.home.is_open()))
-            add_item("➕ 새 바탕화면 메모 붙이기", self.app.sticky_memo.create_new_memo)
-
-        if self.app.classroom_tools:
-            ct_active = [k for k in CLASSROOM_TOOL_ORDER if k in active]
-            if ct_active:
-                menu.Items.Add(WF.ToolStripSeparator())
-                if "timer" in ct_active:
-                    add_item("⏱️ 수업 비주얼 타이머", self.app.classroom_tools.toggle_timer, checked=self.app.classroom_tools.is_active("timer"))
-                if "timetable" in ct_active:
-                    add_item("🕒 우리 반 시간표 · 학사일정 D-Day", self.app.classroom_tools.toggle_timetable, checked=self.app.classroom_tools.is_active("timetable"))
-                if "picker" in ct_active:
-                    add_item("🎲 우리 반 학생 뽑기", self.app.classroom_tools.toggle_picker, checked=self.app.classroom_tools.is_active("picker"))
-                if "seat" in ct_active:
-                    add_item("🪑 자리 바꾸기 · 모둠 점수판", self.app.classroom_tools.toggle_seat, checked=self.app.classroom_tools.is_active("seat"))
-                if "notice" in ct_active:
-                    add_item("📋 알림장 원클릭 생성기", self.app.classroom_tools.toggle_notice, checked=self.app.classroom_tools.is_active("notice"))
-                if "snippets" in ct_active:
-                    add_item("✂️ 상용구 클립보드", self.app.classroom_tools.toggle_snippets, checked=self.app.classroom_tools.is_active("snippets"))
-
-        active_tools = [tk for tk in TOOL_ORDER if tk in active]
-        if active_tools:
-            menu.Items.Add(WF.ToolStripSeparator())
-            for tk_key in active_tools:
-                if tk_key == "capture":
-                    add_item("📸 화면 캡처 → 판서 보내기", lambda: self.app.classroom_tools.start_capture_to_panseo() if self.app.classroom_tools else None)
-                    continue
-                tool = self.app.tools[tk_key]
-                act = tool.is_active()
-                add_item(f"{WIDGETS[tk_key]['title']}  ({'실행중' if act else '실행'})", tool.trigger, checked=act)
-
-        menu.Items.Add(WF.ToolStripSeparator())
-        add_item("▲ 열린 창 모두 접기", self.app.collapse_all)
-        add_item(
-            "⇅ 세로 카드 모드로 보기" if self.conf.get("orientation") == "horizontal" else "⇄ 가로 바 모드로 보기",
+        sub_layout = make_item("📐 바 모양 · 방향")
+        sub_layout.DropDownItems.Add(make_item("2줄 (콤팩트 · 추천)", lambda: self.set_layout_mode("double"), checked=(lm == "double")))
+        sub_layout.DropDownItems.Add(make_item("카테고리 서랍 (초미니)", lambda: self.set_layout_mode("drawer"), checked=(lm == "drawer")))
+        sub_layout.DropDownItems.Add(make_item("1줄 (슬림)", lambda: self.set_layout_mode("single"), checked=(lm == "single")))
+        sub_layout.DropDownItems.Add(WF.ToolStripSeparator())
+        sub_layout.DropDownItems.Add(make_item(
+            "⇅ 세로 바 모드로 전환" if self.conf.get("orientation") == "horizontal" else "⇄ 가로 바 모드로 전환",
             self.toggle_orientation,
-        )
+        ))
+        menu.Items.Add(sub_layout)
+
+        add_item("▲ 열린 창 모두 접기", self.app.collapse_all)
         add_item("📌 런처 바 항상 위에 띄우기", self.toggle_pin, checked=self.conf.get("on_top", True))
-        add_item("📍 전체 위치 초기화", self.app.reset_positions)
-        menu.Items.Add(WF.ToolStripSeparator())
-        add_item(
+
+        # 자동 연동 · 시작 설정 서브메뉴
+        sub_opt = make_item("🔧 자동 연동 · 시작 설정")
+        sub_opt.DropDownItems.Add(make_item(
             "⭐ 소통메신저 쪽지 별표 → Keep 저장",
             self.app.toggle_messenger,
             checked=self.app.cfg.get("messenger_to_keep", True),
-        )
-        add_item(
+        ))
+        sub_opt.DropDownItems.Add(make_item(
             "🗓 쪽지에서 일정/할 일 찾아 물어보기",
             self.app.toggle_schedule,
             checked=self.app.cfg.get("schedule_suggest", True),
-        )
-        add_item("🚀 윈도우 시작 시 자동 실행", self.app.toggle_autostart, checked=self.app.autostart_enabled())
+        ))
+        sub_opt.DropDownItems.Add(make_item("🚀 윈도우 시작 시 자동 실행", self.app.toggle_autostart, checked=self.app.autostart_enabled()))
+        sub_opt.DropDownItems.Add(WF.ToolStripSeparator())
+        sub_opt.DropDownItems.Add(make_item("📍 전체 위치 초기화", self.app.reset_positions))
+        menu.Items.Add(sub_opt)
+
         menu.Items.Add(WF.ToolStripSeparator())
-        add_item("✕ 위젯 종료", self.app.quit)
+        add_item("✕ 쌤 데스크 종료", self.app.quit)
 
         self.ctx_menu = menu
         menu.Show(WF.Control.MousePosition)
@@ -5326,152 +5293,14 @@ class App:
         return img
 
     def _build_menu(self):
-        active = get_active_dock_keys(self.cfg)
-
-        def make_toggle(w):
-            return lambda: w.toggle_collapsed()
-
-        def make_checked(w):
-            return lambda item: not bool(w.conf.get("collapsed", True))
-
-        def make_tool_trigger(runner):
-            return lambda: runner.trigger()
-
-        def make_tool_checked(runner):
-            return lambda item: runner.is_active()
-
-        items = [
-            pystray.MenuItem("⚙️ 쌤 데스크 맞춤 설정", lambda: self.open_setup_wizard()),
-            pystray.MenuItem(
-                "☁️ PC 간 데이터 동기화 · 백업/복원",
-                lambda: self.cloud_sync.open_dialog() if self.cloud_sync else None,
-            ),
-            pystray.MenuItem(
-                "🔄 업데이트 확인 (GitHub · 공유폴더)",
-                lambda: threading.Thread(target=self.updater.check_now, kwargs={"manual": True}, daemon=True).start() if self.updater else None,
-            ),
-            pystray.MenuItem(
-                "💼 업무 모드로 복귀" if self.class_mode else "🎬 수업 모드로 전환",
-                lambda: self.toggle_class_mode(),
-                checked=lambda item: bool(self.class_mode),
-            ),
+        layout_sub = pystray.Menu(
+            pystray.MenuItem("2줄 (콤팩트 · 추천)", lambda: self.dock.set_layout_mode("double"), checked=lambda item: self.dock.layout_mode() == "double"),
+            pystray.MenuItem("카테고리 서랍 (초미니)", lambda: self.dock.set_layout_mode("drawer"), checked=lambda item: self.dock.layout_mode() == "drawer"),
+            pystray.MenuItem("1줄 (슬림)", lambda: self.dock.set_layout_mode("single"), checked=lambda item: self.dock.layout_mode() == "single"),
             pystray.Menu.SEPARATOR,
-        ]
-        for k in WEB_WIDGET_ORDER:
-            if k not in active:
-                continue
-            w = self.widgets[k]
-            items.append(pystray.MenuItem(f"{w.display_title()} 열기/접기", make_toggle(w), checked=make_checked(w)))
-        if "quicknote" in active and self.quick_note:
-            items.append(pystray.MenuItem(
-                "노션 디지털 교무수첩 열기/접기",
-                lambda: self.quick_note.toggle_collapsed(),
-                checked=lambda item: bool(self.quick_note.visible),
-            ))
-        if "memo" in active and self.sticky_memo:
-            items.append(pystray.Menu.SEPARATOR)
-            items.append(pystray.MenuItem(
-                "📝 메모 홈 열기",
-                lambda: self.sticky_memo.show_home(),
-                checked=lambda item: bool(self.sticky_memo.home and self.sticky_memo.home.is_open()),
-            ))
-            items.append(pystray.MenuItem(
-                "➕ 새 바탕화면 메모 붙이기",
-                lambda: self.sticky_memo.create_new_memo(),
-            ))
-        if self.classroom_tools:
-            ct_active = [k for k in CLASSROOM_TOOL_ORDER if k in active]
-            if ct_active:
-                items.append(pystray.Menu.SEPARATOR)
-                if "timer" in ct_active:
-                    items.append(pystray.MenuItem(
-                        "⏱️ 수업 비주얼 타이머",
-                        lambda: self.classroom_tools.toggle_timer(),
-                        checked=lambda item: self.classroom_tools.is_active("timer"),
-                    ))
-                if "timetable" in ct_active:
-                    items.append(pystray.MenuItem(
-                        "🕒 우리 반 시간표 · 학사일정 D-Day",
-                        lambda: self.classroom_tools.toggle_timetable(),
-                        checked=lambda item: self.classroom_tools.is_active("timetable"),
-                    ))
-                if "picker" in ct_active:
-                    items.append(pystray.MenuItem(
-                        "🎲 우리 반 학생 뽑기",
-                        lambda: self.classroom_tools.toggle_picker(),
-                        checked=lambda item: self.classroom_tools.is_active("picker"),
-                    ))
-                if "seat" in ct_active:
-                    items.append(pystray.MenuItem(
-                        "🪑 자리 바꾸기 · 모둠 점수판",
-                        lambda: self.classroom_tools.toggle_seat(),
-                        checked=lambda item: self.classroom_tools.is_active("seat"),
-                    ))
-                if "notice" in ct_active:
-                    items.append(pystray.MenuItem(
-                        "📋 알림장 원클릭 생성기",
-                        lambda: self.classroom_tools.toggle_notice(),
-                        checked=lambda item: self.classroom_tools.is_active("notice"),
-                    ))
-                if "snippets" in ct_active:
-                    items.append(pystray.MenuItem(
-                        "✂️ 상용구 클립보드",
-                        lambda: self.classroom_tools.toggle_snippets(),
-                        checked=lambda item: self.classroom_tools.is_active("snippets"),
-                    ))
-        if "magic" in active and getattr(self, "class_magic", None):
-            items.append(pystray.MenuItem(
-                "✨ 교실 매직 5종 (소음·효과음·구슬병·유튜브·스포트라이트)",
-                lambda: self.class_magic.toggle(),
-                checked=lambda item: self.class_magic.is_active(),
-            ))
-        if "converter" in active and self.doc_toolkit:
-            items.append(pystray.MenuItem(
-                "📄 문서 · OCR · PDF · 모자이크 · 누끼(배경제거)",
-                lambda: self.doc_toolkit.toggle(),
-                checked=lambda item: self.doc_toolkit.is_active(),
-            ))
-        if "quickprint" in active and getattr(self, "quick_print", None):
-            items.append(pystray.MenuItem(
-                "🖨️ 빠른 인쇄 (드래그&드롭)",
-                lambda: self.quick_print.toggle(),
-                checked=lambda item: self.quick_print.is_active(),
-            ))
-        if "poomui" in active and getattr(self, "purchase_req", None):
-            items.append(pystray.MenuItem(
-                "🧾 스샷 품의서 (K-에듀파인)",
-                lambda: self.purchase_req.toggle(),
-                checked=lambda item: self.purchase_req.is_active(),
-            ))
-        active_tools = [tk for tk in TOOL_ORDER if tk in active]
-        if active_tools:
-            items.append(pystray.Menu.SEPARATOR)
-            for tk_key in active_tools:
-                if tk_key == "capture":
-                    items.append(pystray.MenuItem(
-                        "📸 화면 캡처 → 판서 보내기",
-                        lambda: self.classroom_tools.start_capture_to_panseo() if self.classroom_tools else None,
-                    ))
-                    continue
-                t = self.tools[tk_key]
-                items.append(pystray.MenuItem(
-                    f"{t.meta['title']} 실행",
-                    make_tool_trigger(t),
-                    checked=make_tool_checked(t),
-                ))
-        items += [
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("▲ 열린 창 모두 접기", self.collapse_all),
-            pystray.MenuItem("📐 바 모양: 2줄 (콤팩트)", lambda: self.dock.set_layout_mode("double"), checked=lambda item: self.dock.layout_mode() == "double"),
-            pystray.MenuItem("📐 바 모양: 카테고리 서랍 (초미니)", lambda: self.dock.set_layout_mode("drawer"), checked=lambda item: self.dock.layout_mode() == "drawer"),
-            pystray.MenuItem("📐 바 모양: 1줄 (슬림)", lambda: self.dock.set_layout_mode("single"), checked=lambda item: self.dock.layout_mode() == "single"),
-            pystray.MenuItem("⇅ 런처 바 가로/세로 전환", lambda: self.dock.toggle_orientation()),
-            pystray.MenuItem(
-                "📌 런처 바 항상 위에 띄우기",
-                lambda: self.dock.toggle_pin(),
-                checked=lambda item: bool(self.dock.conf.get("on_top", True)),
-            ),
-            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("⇅ 가로/세로 전환", lambda: self.dock.toggle_orientation()),
+        )
+        opt_sub = pystray.Menu(
             pystray.MenuItem(
                 "소통메신저 쪽지 별표 → Keep 저장",
                 self.toggle_messenger,
@@ -5483,8 +5312,35 @@ class App:
                 checked=lambda item: self.cfg.get("schedule_suggest", True),
             ),
             pystray.MenuItem("윈도우 시작 시 자동 실행", self.toggle_autostart, checked=self.autostart_enabled),
-            pystray.MenuItem("위치 초기화", self.reset_positions),
-            pystray.MenuItem("종료", self.quit),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("전체 위치 초기화", self.reset_positions),
+        )
+        items = [
+            pystray.MenuItem("⚙️ 쌤 데스크 맞춤 설정", lambda: self.open_setup_wizard()),
+            pystray.MenuItem(
+                "☁️ PC 간 데이터 동기화 · 백업/복원",
+                lambda: self.cloud_sync.open_dialog() if self.cloud_sync else None,
+            ),
+            pystray.MenuItem(
+                "🔄 업데이트 확인",
+                lambda: threading.Thread(target=self.updater.check_now, kwargs={"manual": True}, daemon=True).start() if self.updater else None,
+            ),
+            pystray.MenuItem(
+                "💼 업무 모드로 복귀" if self.class_mode else "🎬 수업 모드로 전환",
+                lambda: self.toggle_class_mode(),
+                checked=lambda item: bool(self.class_mode),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("📐 바 모양 · 방향", layout_sub),
+            pystray.MenuItem("▲ 열린 창 모두 접기", self.collapse_all),
+            pystray.MenuItem(
+                "📌 런처 바 항상 위에 띄우기",
+                lambda: self.dock.toggle_pin(),
+                checked=lambda item: bool(self.dock.conf.get("on_top", True)),
+            ),
+            pystray.MenuItem("🔧 자동 연동 · 시작 설정", opt_sub),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("✕ 쌤 데스크 종료", self.quit),
         ]
         return pystray.Menu(*items)
 
