@@ -360,6 +360,7 @@
         <label class="tool-chk"><input type="checkbox" id="chk_snippets" checked> ✂️ 상용구 클립보드</label>
         <label class="tool-chk"><input type="checkbox" id="chk_magic" checked> ✨ 교실 매직 5종 (소음·효과음·구슬병·유튜브·스포트라이트)</label>
         <label class="tool-chk"><input type="checkbox" id="chk_converter" checked> 📄 문서 · OCR · PDF · 모자이크 · 누끼(배경제거)</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_quickprint" checked> 🖨️ 빠른 인쇄 (드래그&amp;드롭)</label>
         <label class="tool-chk"><input type="checkbox" id="chk_panseo" checked> ✏️ 교실 칠판 판서</label>
         <label class="tool-chk"><input type="checkbox" id="chk_capture" checked> 📸 화면 캡처 → 판서 보내기</label>
         <label class="tool-chk"><input type="checkbox" id="chk_qr" checked> 🔳 QR코드 생성</label>
@@ -427,7 +428,7 @@
 
 <script>
 (function() {
-  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'seat', 'notice', 'magic', 'snippets', 'converter', 'panseo', 'capture', 'qr', 'zoomit', 'snipaste', 'picpick', 'everything'];
+  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'seat', 'notice', 'magic', 'snippets', 'converter', 'quickprint', 'panseo', 'capture', 'qr', 'zoomit', 'snipaste', 'picpick', 'everything'];
   const DS_KEYS = ['roster', 'observation', 'attendance', 'subject_creative', 'counseling', 'class_log'];
   let useNotion = true;
   let selectedMeal = { schoolName: '', atptCode: '', schulCode: '' };

@@ -83,6 +83,11 @@ try:
 except Exception:
     class_magic = None
 
+try:
+    import quick_print
+except Exception:
+    quick_print = None
+
 
 def get_resource_path(*parts):
     """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 리소스 경로를 정확히 찾습니다."""
@@ -121,7 +126,7 @@ CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snipp
 TOOL_ORDER = ["panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "quickprint",
     "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything",
 ]
 CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "panseo", "capture", "qr", "zoomit", "snipaste"]
@@ -280,6 +285,16 @@ WIDGETS = {
         "tint_rgb": (224, 242, 254),
         "icon": "converter.png",
     },
+    "quickprint": {
+        "title": "빠른 인쇄 (문서를 끌어다 놓으면 인쇄창 바로 열림!)",
+        "header_short": "빠른인쇄",
+        "short": "빠른인쇄",
+        "is_quick_print": True,
+        "rgb": (37, 99, 235),
+        "hover_rgb": (29, 78, 216),
+        "tint_rgb": (219, 234, 254),
+        "icon": "quickprint.png",
+    },
     "panseo": {
         "title": "교실 칠판 판서",
         "header_short": "판서",
@@ -364,7 +379,7 @@ SLIM_MINI_SIZE = 48
 DOCK_CATEGORIES = [
     ("cat_work",  "업무 · 구글", (26, 115, 232),  (232, 240, 254), ["calendar", "keep", "tasks", "quicknote", "memo", "snippets"]),
     ("cat_class", "교실 수업",   (16, 185, 129),  (236, 253, 245), ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic"]),
-    ("cat_tool",  "판서 · 변환", (2, 132, 199),   (224, 242, 254), ["converter", "panseo", "capture", "qr"]),
+    ("cat_tool",  "판서 · 변환 · 인쇄", (2, 132, 199),   (224, 242, 254), ["converter", "quickprint", "panseo", "capture", "qr"]),
     ("cat_util",  "PC 유틸",     (217, 119, 6),   (254, 243, 199), ["zoomit", "snipaste", "picpick", "everything"]),
 ]
 DOCK_CAT_MAP = {c[0]: c for c in DOCK_CATEGORIES}
@@ -727,11 +742,17 @@ def load_config():
                 if ext_k not in ei:
                     ei.append(ext_k)
             cfg["enabled_items"] = ei
+        if prev_ver < 16 and isinstance(cfg.get("enabled_items"), list):
+            ei = list(cfg["enabled_items"])
+            if "quickprint" not in ei:
+                qp_at = (ei.index("converter") + 1) if "converter" in ei else len(ei)
+                ei.insert(qp_at, "quickprint")
+            cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "quickprint", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -749,7 +770,7 @@ def load_config():
         cfg.setdefault("dock", {})
         if "layout_mode" not in cfg["dock"]:
             cfg["dock"]["layout_mode"] = "double"
-    cfg["unified_version"] = 15
+    cfg["unified_version"] = 16
     return cfg
 
 
@@ -1837,6 +1858,60 @@ class UnifiedDock:
         pic.MouseDown += self._keep(on_down)
         pic.MouseUp += self._keep(on_up)
 
+        # 독(Dock)의 🖨️ 빠른 인쇄 아이콘에 문서 직접 드래그앤드롭 지원
+        form.AllowDrop = True
+        pic.AllowDrop = True
+
+        def on_dock_drag_over(s, e):
+            if not e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+                e.Effect = getattr(WF.DragDropEffects, "None")
+                return
+            pt = pic.PointToClient(SD.Point(e.X, e.Y))
+            hk = hit_at(pt.X, pt.Y)
+            if hk in ("quickprint", "cat_tool"):
+                e.Effect = WF.DragDropEffects.Copy
+                if hk != self.hover_key:
+                    self.hover_key = hk
+                    rect = self.button_screen_rect(hk)
+                    self.dock_tip.show_near(
+                        "🖨️ 놓으면 바로 인쇄창이 열립니다!",
+                        rect,
+                        orientation=self.conf.get("orientation", "vertical"),
+                        scale=self.scale,
+                    )
+                    self.redraw_ui()
+            else:
+                e.Effect = getattr(WF.DragDropEffects, "None")
+                if self.hover_key is not None:
+                    self.hover_key = None
+                    self.dock_tip.hide()
+                    self.redraw_ui()
+
+        def on_dock_drag_leave(s, e):
+            self.dock_tip.hide()
+            if self.hover_key is not None:
+                self.hover_key = None
+                self.redraw_ui()
+
+        def on_dock_drag_drop(s, e):
+            self.dock_tip.hide()
+            self.hover_key = None
+            self.redraw_ui()
+            if not e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+                return
+            pt = pic.PointToClient(SD.Point(e.X, e.Y))
+            hk = hit_at(pt.X, pt.Y)
+            if hk in ("quickprint", "cat_tool") and getattr(self.app, "quick_print", None):
+                files = list(e.Data.GetData(WF.DataFormats.FileDrop))
+                if files:
+                    self.app.quick_print.print_dropped_files(files)
+
+        for tgt in (form, pic):
+            tgt.DragEnter += self._keep(on_dock_drag_over)
+            tgt.DragOver += self._keep(on_dock_drag_over)
+            tgt.DragLeave += self._keep(on_dock_drag_leave)
+            tgt.DragDrop += self._keep(on_dock_drag_drop)
+
         self.redraw_ui()
 
     def trigger_key(self, ck):
@@ -1864,6 +1939,8 @@ class UnifiedDock:
             self.app.classroom_tools.toggle_snippets()
         elif ck == "converter" and self.app.doc_toolkit:
             self.app.doc_toolkit.toggle()
+        elif ck == "quickprint" and getattr(self.app, "quick_print", None):
+            self.app.quick_print.toggle()
         elif ck == "capture" and self.app.classroom_tools:
             self.app.classroom_tools.start_capture_to_panseo()
         elif ck == "zoomit" and getattr(self, "zoomit_popup", None):
@@ -1910,6 +1987,8 @@ class UnifiedDock:
                 open_states[ck] = self.app.classroom_tools.is_active(ck)
         if self.app.doc_toolkit:
             open_states["converter"] = self.app.doc_toolkit.is_active()
+        if getattr(self.app, "quick_print", None):
+            open_states["quickprint"] = self.app.quick_print.is_active()
         if getattr(self.app, "class_magic", None):
             open_states["magic"] = self.app.class_magic.is_active()
         for tk_key, tool in self.app.tools.items():
@@ -4971,6 +5050,7 @@ class App:
         self.sticky_memo = sticky_memo.StickyMemoManager(self, DATA_DIR) if sticky_memo else None
         self.classroom_tools = classroom_tools.ClassroomToolsManager(self, DATA_DIR) if classroom_tools else None
         self.doc_toolkit = doc_toolkit.DocToolkitManager(self) if doc_toolkit else None
+        self.quick_print = quick_print.QuickPrintManager(self) if quick_print else None
         self.class_magic = class_magic.ClassMagicManager(self, DATA_DIR) if class_magic else None
         self.cloud_sync = cloud_sync.CloudSyncManager(self, DATA_DIR) if cloud_sync else None
         self.updater = auto_updater.SharedDriveAutoUpdater(self) if auto_updater else None
@@ -5087,6 +5167,8 @@ class App:
 
         if self.doc_toolkit and "converter" not in active:
             self.doc_toolkit.hide()
+        if getattr(self, "quick_print", None) and "quickprint" not in active:
+            self.quick_print.hide()
         if getattr(self, "class_magic", None) and "magic" not in active:
             self.class_magic.hide()
 
@@ -5121,6 +5203,8 @@ class App:
                 self.classroom_tools.hide_non_class_tools()
             if self.doc_toolkit:
                 self.doc_toolkit.hide()
+            if getattr(self, "quick_print", None):
+                self.quick_print.hide()
             if self.sticky_memo:
                 self.sticky_memo.suspend_for_class_mode()
         else:
@@ -5142,6 +5226,8 @@ class App:
             self.classroom_tools.hide_all()
         if self.doc_toolkit:
             self.doc_toolkit.hide()
+        if getattr(self, "quick_print", None):
+            self.quick_print.hide()
         if getattr(self, "class_magic", None):
             self.class_magic.hide()
 
@@ -5312,6 +5398,12 @@ class App:
                 "📄 문서 · OCR · PDF · 모자이크 · 누끼(배경제거)",
                 lambda: self.doc_toolkit.toggle(),
                 checked=lambda item: self.doc_toolkit.is_active(),
+            ))
+        if "quickprint" in active and getattr(self, "quick_print", None):
+            items.append(pystray.MenuItem(
+                "🖨️ 빠른 인쇄 (드래그&드롭)",
+                lambda: self.quick_print.toggle(),
+                checked=lambda item: self.quick_print.is_active(),
             ))
         active_tools = [tk for tk in TOOL_ORDER if tk in active]
         if active_tools:
