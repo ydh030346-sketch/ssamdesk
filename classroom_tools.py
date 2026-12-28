@@ -817,6 +817,7 @@ class VisualTimerForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
+        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         # ── 상단 헤더 ──
@@ -1184,7 +1185,7 @@ class TimetableDdayForm(WF.Form):
         self.TopMost = True
         self.BackColor = c_hex("#FFFFFF")
         self.DoubleBuffered = True
-        self.Size = SD.Size(630, 585)
+        self.Size = SD.Size(630, 620)
 
         wa = WF.Screen.PrimaryScreen.WorkingArea
         self.Location = SD.Point(wa.Right - self.Width - 90, wa.Top + 80)
@@ -1201,6 +1202,7 @@ class TimetableDdayForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
+        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         # ── 상단 헤더 ──
@@ -1399,9 +1401,41 @@ class TimetableDdayForm(WF.Form):
 
         self.pnl_tt.Controls.Add(bar)
 
+        # 연간시간표 주차 전환 & 드래그앤드롭 안내 바
+        self.annual_bar = WF.Panel()
+        self.annual_bar.Location = SD.Point(0, 40)
+        self.annual_bar.Size = SD.Size(602, 30)
+        self.annual_bar.BackColor = c_hex("#F0F9FF")
+
+        self.btn_wk_prev = make_flat_button("◀", "#E0F2FE", "#0369A1", (28, 24), 8.2, True)
+        self.btn_wk_prev.Location = SD.Point(4, 3)
+        self.btn_wk_prev.Click += lambda s, e: self._step_annual_week(-1)
+        self.annual_bar.Controls.Add(self.btn_wk_prev)
+
+        self.lbl_wk_info = WF.Label()
+        self.lbl_wk_info.Text = "💡 이지에듀 연간시간표(.hwp/.xlsx)를 이 창에 끌어다 놓으면 자동 입력됩니다!"
+        self.lbl_wk_info.Font = SD.Font("Malgun Gothic", 8.3, SD.FontStyle.Bold)
+        self.lbl_wk_info.ForeColor = c_hex("#0369A1")
+        self.lbl_wk_info.TextAlign = SD.ContentAlignment.MiddleCenter
+        self.lbl_wk_info.Location = SD.Point(34, 3)
+        self.lbl_wk_info.Size = SD.Size(478, 24)
+        self.annual_bar.Controls.Add(self.lbl_wk_info)
+
+        self.btn_wk_today = make_flat_button("이번 주", "#0EA5E9", "#FFFFFF", (54, 24), 7.8, True)
+        self.btn_wk_today.Location = SD.Point(514, 3)
+        self.btn_wk_today.Click += lambda s, e: self._goto_today_annual_week()
+        self.annual_bar.Controls.Add(self.btn_wk_today)
+
+        self.btn_wk_next = make_flat_button("▶", "#E0F2FE", "#0369A1", (28, 24), 8.2, True)
+        self.btn_wk_next.Location = SD.Point(570, 3)
+        self.btn_wk_next.Click += lambda s, e: self._step_annual_week(1)
+        self.annual_bar.Controls.Add(self.btn_wk_next)
+
+        self.pnl_tt.Controls.Add(self.annual_bar)
+
         # 시간표 6열(교시 + 월~금) x 7행(헤더 + 1~6교시) 그리드
         self.grid_panel = WF.Panel()
-        self.grid_panel.Location = SD.Point(0, 42)
+        self.grid_panel.Location = SD.Point(0, 74)
         self.grid_panel.Size = SD.Size(602, 368)
         self.pnl_tt.Controls.Add(self.grid_panel)
 
@@ -1586,21 +1620,136 @@ class TimetableDdayForm(WF.Form):
         self.cmb_ez_subj.Visible = is_p
         self._refresh_ezedu_list()
 
+    def _bind_timetable_drag_drop(self):
+        """시간표 창 어디에나 이지에듀 연간시간표(.hwp/.hwpx/.xlsx/.csv)를 끌어다 놓으면 자동 입력."""
+        valid_exts = {".hwp", ".hwpx", ".xlsx", ".csv"}
+
+        def _pick_valid(data_obj):
+            if not data_obj or not data_obj.GetDataPresent(WF.DataFormats.FileDrop):
+                return None
+            for fp in list(data_obj.GetData(WF.DataFormats.FileDrop)):
+                if os.path.isfile(fp) and os.path.splitext(fp)[1].lower() in valid_exts:
+                    return fp
+            return None
+
+        def on_enter(s, e):
+            if _pick_valid(e.Data):
+                e.Effect = WF.DragDropEffects.Copy
+            else:
+                e.Effect = getattr(WF.DragDropEffects, "None")
+
+        def on_drop(s, e):
+            fp = _pick_valid(e.Data)
+            if fp:
+                self._switch_tab("timetable")
+                self._import_ezedu_timetable_file(fp)
+
+        for ctrl in (self, self.pnl_tt, self.grid_panel, self.annual_bar, self.lbl_wk_info):
+            try:
+                ctrl.AllowDrop = True
+                ctrl.DragEnter += on_enter
+                ctrl.DragDrop += on_drop
+            except Exception:
+                pass
+
+    def _apply_annual_week(self, idx, auto_flag=None, save=True):
+        tt = self.manager.data["timetable"]
+        weeks = tt.get("annual_weeks") or []
+        if not weeks:
+            return
+        idx = max(0, min(len(weeks) - 1, int(idx)))
+        wk = weeks[idx]
+        tt["annual_week_idx"] = idx
+        if auto_flag is not None:
+            tt["annual_auto_week"] = bool(auto_flag)
+        tt["grid"] = {str(d): dict(wk.get("grid", {}).get(str(d), {})) for d in range(5)}
+        if save:
+            self.manager.save()
+        self.refresh_all()
+
+    def _step_annual_week(self, delta):
+        tt = self.manager.data["timetable"]
+        weeks = tt.get("annual_weeks") or []
+        if not weeks:
+            return
+        cur = int(tt.get("annual_week_idx", 0))
+        nxt = max(0, min(len(weeks) - 1, cur + delta))
+        today_idx = ezedu_sync.pick_annual_week_index(weeks) if ezedu_sync else nxt
+        self._apply_annual_week(nxt, auto_flag=(nxt == today_idx), save=True)
+
+    def _goto_today_annual_week(self):
+        tt = self.manager.data["timetable"]
+        weeks = tt.get("annual_weeks") or []
+        if not weeks or not ezedu_sync:
+            return
+        today_idx = ezedu_sync.pick_annual_week_index(weeks)
+        self._apply_annual_week(today_idx, auto_flag=True, save=True)
+
+    def _import_ezedu_timetable_file(self, path):
+        if not ezedu_sync:
+            return
+        try:
+            annual = ezedu_sync.parse_ezedu_annual_timetable(path)
+            if annual and annual.get("weeks"):
+                tt = self.manager.data["timetable"]
+                weeks = annual["weeks"]
+                idx = ezedu_sync.pick_annual_week_index(weeks)
+                wk = weeks[idx]
+                tt["annual_weeks"] = weeks
+                tt["annual_week_idx"] = idx
+                tt["annual_auto_week"] = True
+                tt["annual_meta"] = {
+                    "school_year": annual.get("school_year"),
+                    "school_name": annual.get("school_name", ""),
+                    "grade": annual.get("grade"),
+                    "class_nm": annual.get("class_nm"),
+                    "source_name": os.path.basename(path),
+                }
+                if annual.get("grade"):
+                    g = max(1, min(6, int(annual["grade"])))
+                    tt["grade"] = g
+                    self.cmb_grade.SelectedIndex = g - 1
+                if annual.get("class_nm"):
+                    c = max(1, min(15, int(annual["class_nm"])))
+                    tt["class_nm"] = c
+                    self.cmb_class.SelectedIndex = c - 1
+                tt["grid"] = {str(d): dict(wk.get("grid", {}).get(str(d), {})) for d in range(5)}
+                self.manager.save()
+                self.lbl_tt_status.Text = "이지에듀 연간시간표 불러옴"
+                self.refresh_all()
+
+                school_txt = f"{annual.get('school_name', '')} ".strip()
+                cls_txt = f"{annual.get('grade', '')}학년 {annual.get('class_nm', '')}반" if annual.get("grade") else ""
+                hdr_line = f"{school_txt} {cls_txt}".strip()
+                WF.MessageBox.Show(
+                    f"이지에듀 연간시간표 불러오기 완료!\n\n"
+                    f"· 대상: {hdr_line or os.path.basename(path)} ({annual.get('school_year', '')}학년도)\n"
+                    f"· 총 {len(weeks)}주 전체 시간표 자동 저장\n"
+                    f"· 현재 반영: {wk['semester']}학기 {wk['week_no']}주 ({wk['period_label']})\n\n"
+                    f"앞으로 매주 월요일마다 해당 주차 시간표로 자동 전환되며,\n"
+                    f"상단 ◀ / ▶ 버튼으로 다른 주차도 바로 볼 수 있습니다!",
+                    "이지에듀 연간시간표 자동 입력",
+                    WF.MessageBoxButtons.OK,
+                    WF.MessageBoxIcon.Information,
+                )
+                return
+
+            grid = ezedu_sync.parse_ezedu_timetable(path)
+            self.manager.data["timetable"]["grid"] = grid
+            self.manager.save()
+            self.lbl_tt_status.Text = "이지에듀 불러옴"
+            self.refresh_all()
+        except Exception as ex:
+            WF.MessageBox.Show(str(ex), "이지에듀 시간표 불러오기", WF.MessageBoxButtons.OK, WF.MessageBoxIcon.Information)
+
     def _on_import_ezedu_timetable(self, s, e):
         if not ezedu_sync:
             return
         ofd = WF.OpenFileDialog()
-        ofd.Title = "이지에듀 시간표 (한글 .hwp/.hwpx · 엑셀 .xlsx · CSV) 선택"
+        ofd.Title = "이지에듀 연간/주간 시간표 (한글 .hwp/.hwpx · 엑셀 .xlsx · CSV) 선택"
         ofd.Filter = "한글·엑셀·CSV|*.hwp;*.hwpx;*.xlsx;*.csv|한글 파일|*.hwp;*.hwpx|엑셀·CSV|*.xlsx;*.csv|모든 파일|*.*"
         if ofd.ShowDialog(self) == WF.DialogResult.OK:
-            try:
-                grid = ezedu_sync.parse_ezedu_timetable(ofd.FileName)
-                self.manager.data["timetable"]["grid"] = grid
-                self.manager.save()
-                self.lbl_tt_status.Text = "이지에듀 불러옴"
-                self.refresh_all()
-            except Exception as ex:
-                WF.MessageBox.Show(str(ex), "이지에듀 시간표 불러오기", WF.MessageBoxButtons.OK, WF.MessageBoxIcon.Information)
+            self._import_ezedu_timetable_file(ofd.FileName)
         ofd.Dispose()
 
     def _on_sync_ics_dday(self, s, e):
@@ -2280,13 +2429,44 @@ class TimetableDdayForm(WF.Form):
         tt = self.manager.data["timetable"]
         times = tt.get("period_times", DEFAULT_PERIOD_TIMES)
         grid = tt.get("grid", {})
+        weeks = tt.get("annual_weeks") or []
+        cur_wk = None
+        if weeks:
+            idx = max(0, min(len(weeks) - 1, int(tt.get("annual_week_idx", 0))))
+            cur_wk = weeks[idx]
+            today_idx = ezedu_sync.pick_annual_week_index(weeks) if ezedu_sync else idx
+            tag = "이번 주" if idx == today_idx else "미리보기"
+            note_one = " · ".join(ln.strip() for ln in (cur_wk.get("note") or "").splitlines() if ln.strip())
+            if len(note_one) > 28:
+                note_one = note_one[:27] + "…"
+            info_txt = f"📅 {cur_wk['semester']}학기 {cur_wk['week_no']}주 ({cur_wk['period_label']}) [{tag}]"
+            if note_one:
+                info_txt += f"  |  📌 {note_one}"
+            self.lbl_wk_info.Text = info_txt
+            self.btn_wk_prev.Visible = True
+            self.btn_wk_next.Visible = True
+            self.btn_wk_today.Visible = (idx != today_idx)
+        else:
+            self.lbl_wk_info.Text = "💡 이지에듀 연간시간표(.hwp/.xlsx)를 이 창에 끌어다 놓으면 자동 입력됩니다!"
+            self.btn_wk_prev.Visible = False
+            self.btn_wk_next.Visible = False
+            self.btn_wk_today.Visible = False
+
+        holidays = (cur_wk.get("holidays") or {}) if cur_wk else {}
         for idx, pt in enumerate(times[:6]):
             self._period_labels[idx].Text = f"{pt['period']}교시\n{pt['start']}~{pt['end']}"
         for d in range(5):
+            hol = holidays.get(str(d), "")
+            if hol:
+                self._day_headers[d].Text = f"{WEEKDAY_NAMES[d]}({hol})"
+                self._day_headers[d].ForeColor = c_hex("#DC2626")
+            else:
+                self._day_headers[d].Text = f"{WEEKDAY_NAMES[d]}요일"
+                self._day_headers[d].ForeColor = c_hex("#334155")
             day_map = grid.get(str(d), {})
             for p in range(1, 7):
                 subj = day_map.get(str(p), "")
-                self._cell_buttons[(d, p)].Text = subj if subj else "·"
+                self._cell_buttons[(d, p)].Text = subj if subj else ("휴일" if (hol and p == 1) else "·")
 
     def _refresh_dday_list(self):
         self.dd_scroll.SuspendLayout()
@@ -2444,6 +2624,7 @@ class TvTimetableForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
+        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         self.Size = SD.Size(370, 560)
@@ -2747,6 +2928,7 @@ class SnippetsForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
+        self._bind_timetable_drag_drop()
 
     def _build_ui(self):
         # ── 상단 헤더 ──
@@ -3238,6 +3420,7 @@ class RandomPickerForm(WF.Form):
 
         self.Paint += self._on_form_paint
         self.Shown += lambda s, e: apply_rounded_corners(self.Handle)
+        self._bind_timetable_drag_drop()
 
     def _pconf(self):
         return self.manager.data.setdefault("picker", {
@@ -4918,6 +5101,7 @@ class ClassroomToolsManager:
         self.data_dir = data_dir
         self.data_path = os.path.join(data_dir, "classroom_tools.json")
         self.data = self._load()
+        self.sync_annual_timetable_to_today(save_if_changed=not getattr(app, "test_mode", False))
 
         self.timer_form = None
         self.timetable_form = None
@@ -4939,6 +5123,26 @@ class ClassroomToolsManager:
         # 수업/쉬는시간 은은한 알림 감시 스레드
         if not getattr(app, "test_mode", False):
             threading.Thread(target=self._period_alert_loop, daemon=True).start()
+
+    def sync_annual_timetable_to_today(self, save_if_changed=True):
+        """저장된 이지에듀 연간시간표가 있으면 오늘(이번 주)에 해당하는 주차로 자동 동기화합니다."""
+        if not ezedu_sync:
+            return False
+        tt = self.data.get("timetable") or {}
+        weeks = tt.get("annual_weeks") or []
+        if not weeks or not tt.get("annual_auto_week", True):
+            return False
+        idx = ezedu_sync.pick_annual_week_index(weeks)
+        if not (0 <= idx < len(weeks)):
+            return False
+        if int(tt.get("annual_week_idx", -1)) == idx and any((tt.get("grid") or {}).values()):
+            return False
+        wk = weeks[idx]
+        tt["annual_week_idx"] = idx
+        tt["grid"] = {str(d): dict(wk.get("grid", {}).get(str(d), {})) for d in range(5)}
+        if save_if_changed:
+            self.save()
+        return True
 
     def _default_data(self):
         return {
@@ -5228,6 +5432,7 @@ class ClassroomToolsManager:
             if self.timetable_form.Visible:
                 self.timetable_form.Hide()
             else:
+                self.sync_annual_timetable_to_today(save_if_changed=True)
                 self.timetable_form.refresh_all()
                 self.timetable_form.Show()
                 self.timetable_form.BringToFront()

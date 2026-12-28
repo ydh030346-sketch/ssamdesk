@@ -527,11 +527,254 @@ def _try_parse_date(cell):
     return None
 
 
+EZEDU_SUBJECT_MAP = {
+    "국": "국어",
+    "수": "수학",
+    "사": "사회",
+    "과": "과학",
+    "영": "영어",
+    "도": "도덕",
+    "실": "실과",
+    "체": "체육",
+    "음": "음악",
+    "미": "미술",
+    "바": "바생활",
+    "슬": "슬생활",
+    "즐": "즐생활",
+    "통": "통합",
+    "자": "자율",
+    "동": "동아리",
+    "진": "진로",
+    "봉": "봉사",
+    "창": "창체",
+    "독": "독서",
+    "융": "융합",
+    "보": "보건",
+    "정": "정보",
+    "한": "한자",
+    "인": "인성",
+    "안": "안전",
+}
+
+_HOLIDAY_KEYWORDS = (
+    "신정", "설날", "삼일절", "3.1절", "어린이날", "석가탄신일", "부처님오신날",
+    "현충일", "광복절", "추석", "개천절", "한글날", "성탄절", "크리스마스",
+    "노동절", "근로자의날", "개교기념일", "재량휴업", "대체휴일", "대체공휴일",
+    "선거일", "공휴일", "휴업일", "휴일", "임시휴업", "방학", "졸업식",
+)
+
+
+def _expand_ezedu_subject(raw):
+    s = re.sub(r"\([^)]*\)", "", (raw or "").strip()).strip()
+    if not s or s in ("-", "·", "."):
+        return ""
+    if s in EZEDU_SUBJECT_MAP:
+        return EZEDU_SUBJECT_MAP[s]
+    return s
+
+
+def _detect_day_holiday(day_cells, day_idx, note_text):
+    """이지에듀 연간시간표에서 하루치 셀들이 공휴일 글자('성','탄','절' 등)로 채워졌는지 판별합니다."""
+    non_empty = [re.sub(r"\s+", "", c or "") for c in day_cells if (c or "").strip()]
+    if not non_empty:
+        return ""
+    joined = "".join(non_empty)
+    # 1) 셀을 이어 붙였을 때 알려진 공휴일/휴업일 키워드가 포함되는 경우
+    for kw in _HOLIDAY_KEYWORDS:
+        if kw in joined and len(joined) <= len(kw) + 2:
+            return joined
+    # 2) 비고란에 'M.D(요일) 행사명'이 있고, 하루 셀을 이어 붙인 글자가 그 행사명과 일치하는 경우
+    w_kr = ["월", "화", "수", "목", "금"][day_idx]
+    if note_text and len(joined) >= 2:
+        for line in note_text.splitlines():
+            if f"({w_kr})" in line and joined in re.sub(r"\s+", "", line):
+                return joined
+    return ""
+
+
+def _parse_week_range(period_str, school_year):
+    """'3. 3- 3. 6' 또는 '12.28- 1. 1' 문자열을 (start_date, end_date)로 변환합니다."""
+    m = re.search(r"(\d{1,2})\s*[./]\s*(\d{1,2})\s*[-~]\s*(\d{1,2})\s*[./]\s*(\d{1,2})", period_str or "")
+    if not m:
+        return None, None
+    m1, d1, m2, d2 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+    y1 = school_year + 1 if m1 <= 2 else school_year
+    y2 = school_year + 1 if m2 <= 2 else school_year
+    try:
+        sd = datetime.date(y1, m1, d1)
+        ed = datetime.date(y2, m2, d2)
+        if ed < sd:
+            ed = datetime.date(y2 + 1, m2, d2)
+        return sd, ed
+    except Exception:
+        return None, None
+
+
+def pick_annual_week_index(weeks, target_date=None):
+    """연간시간표 주차 목록에서 target_date(기본: 오늘)에 해당하는 주차 인덱스를 반환합니다."""
+    if not weeks:
+        return -1
+    today = target_date or datetime.date.today()
+    # 주말이면 다음 주 월요일 기준으로 검색
+    if today.weekday() >= 5:
+        today = today + datetime.timedelta(days=(7 - today.weekday()))
+
+    best_idx = 0
+    best_dist = 10**9
+    for idx, w in enumerate(weeks):
+        try:
+            sd = datetime.date.fromisoformat(w["start_date"])
+            ed = datetime.date.fromisoformat(w["end_date"])
+        except Exception:
+            continue
+        # 월~금 주간 범위로 확장 (예: 화요일 개학 주라도 월요일 포함)
+        mon = sd - datetime.timedelta(days=sd.weekday())
+        fri = ed + datetime.timedelta(days=max(0, 4 - ed.weekday()))
+        if mon <= today <= fri:
+            return idx
+        dist = min(abs((today - mon).days), abs((today - fri).days))
+        if dist < best_dist:
+            best_dist = dist
+            best_idx = idx
+    return best_idx
+
+
+def parse_ezedu_annual_timetable(path):
+    """
+    이지에듀 '교육과정 연간시간운영계획 (시간표)' (.hwp/.hwpx/.xlsx/.csv) 양식을
+    1학기·2학기 전체 주차별로 완벽하게 파싱합니다.
+    반환:
+      {
+        "school_year": 2026,
+        "school_name": "도안초등학교",
+        "grade": 6,
+        "class_nm": 1,
+        "weeks": [
+          {
+            "semester": 1,
+            "week_no": 1,
+            "period_label": "3.3~3.6",
+            "start_date": "2026-03-03",
+            "end_date": "2026-03-06",
+            "school_days": 4,
+            "grid": {"0": {...}, "1": {...}, "2": {...}, "3": {...}, "4": {...}},
+            "holidays": {"4": "신정"},
+            "note": "..."
+          }, ...
+        ]
+      }
+      (이지에듀 연간시간표 양식이 아니면 None 반환)
+    """
+    sheets = read_spreadsheet_sheets(path)
+    meta = {
+        "school_year": datetime.date.today().year,
+        "school_name": "",
+        "grade": None,
+        "class_nm": None,
+        "weeks": [],
+    }
+
+    for _, rows in sheets:
+        flat = [str(c).strip() for r in rows for c in r]
+        if len(flat) < 40:
+            continue
+
+        # 헤더에서 학년도 / 학기 / 학교 / 학년·반 추출
+        head_txt = " ".join(flat[:15])
+        ym = re.search(r"(20\d{2})\s*학년도", head_txt)
+        if ym:
+            meta["school_year"] = int(ym.group(1))
+        sm = re.search(r"([12])\s*학기", head_txt)
+        semester = int(sm.group(1)) if sm else (2 if len(meta["weeks"]) > 0 else 1)
+        cm = re.search(r"([가-힣]+초등학교|[가-힣]+초|[가-힣]+중학교|[가-힣]+고등학교)?\s*(\d+)\s*학년\s*(\d+)\s*반", head_txt)
+        if cm:
+            if cm.group(1):
+                meta["school_name"] = cm.group(1).strip()
+            meta["grade"] = int(cm.group(2))
+            meta["class_nm"] = int(cm.group(3))
+
+        # '비 고' 헤더 셀 위치 찾기
+        bigo_idx = -1
+        for i, cell in enumerate(flat[:25]):
+            norm = re.sub(r"\s+", "", cell)
+            if norm == "비고" and i >= 6:
+                bigo_idx = i
+                break
+        if bigo_idx < 0:
+            continue
+
+        # '비고' 직후에 월~금 교시 번호('1','2',...,'P' x 5회)가 나옴 -> 하루 교시 수(P) 자동 감지
+        p_start = bigo_idx + 1
+        if p_start + 30 > len(flat) or flat[p_start] != "1":
+            continue
+        periods_per_day = 0
+        for cand_p in (6, 7, 8, 5, 9, 10):
+            expected = [str(k) for k in range(1, cand_p + 1)] * 5
+            if flat[p_start : p_start + 5 * cand_p] == expected:
+                periods_per_day = cand_p
+                break
+        if periods_per_day <= 0:
+            continue
+
+        row_stride = 3 + 5 * periods_per_day + 1  # 주 + 기간 + 수업일수 + (5*P) + 비고
+        pos = p_start + 5 * periods_per_day
+
+        while pos + row_stride <= len(flat):
+            rec = flat[pos : pos + row_stride]
+            wk_str, per_str, days_str = rec[0], rec[1], rec[2]
+            note_str = rec[-1]
+            # 합계 행이나 빈 행이면 중단
+            if not wk_str.isdigit() or not re.search(r"\d+\s*[./]\s*\d+", per_str):
+                break
+            sd, ed = _parse_week_range(per_str, meta["school_year"])
+            if not sd or not ed:
+                pos += row_stride
+                continue
+
+            grid = {str(d): {} for d in range(5)}
+            holidays = {}
+            for d_i in range(5):
+                day_cells = rec[3 + d_i * periods_per_day : 3 + (d_i + 1) * periods_per_day]
+                hol = _detect_day_holiday(day_cells, d_i, note_str)
+                if hol:
+                    holidays[str(d_i)] = hol
+                    continue
+                # 1~6교시 반영 (7~8교시가 있을 경우 6교시까지 표준 시간표에 반영)
+                for p_i in range(min(6, periods_per_day)):
+                    subj = _expand_ezedu_subject(day_cells[p_i])
+                    if subj:
+                        grid[str(d_i)][str(p_i + 1)] = subj
+
+            meta["weeks"].append({
+                "semester": semester,
+                "week_no": int(wk_str),
+                "period_label": f"{sd.month}.{sd.day}~{ed.month}.{ed.day}",
+                "start_date": sd.isoformat(),
+                "end_date": ed.isoformat(),
+                "school_days": int(days_str) if days_str.isdigit() else 0,
+                "grid": grid,
+                "holidays": holidays,
+                "note": note_str,
+            })
+            pos += row_stride
+
+    if not meta["weeks"]:
+        return None
+    return meta
+
+
 def parse_ezedu_timetable(path):
     """
-    이지에듀 연간/주간 시간표 엑셀에서 월~금 1~6교시 시간표를 추출합니다.
-    - 이번 주 날짜 열이 있으면 이번 주 우선, 없으면 요일(월~금) 헤더 기준 추출.
+    이지에듀 연간/주간 시간표(.hwp/.hwpx/.xlsx/.csv)에서 월~금 1~6교시 시간표를 추출합니다.
+    - 연간시간표 양식이면 오늘(이번 주)에 해당하는 주간 시간표를 자동 추출합니다.
+    - 일반 주간 표이면 요일(월~금) 헤더 기준으로 추출합니다.
     """
+    annual = parse_ezedu_annual_timetable(path)
+    if annual and annual.get("weeks"):
+        idx = pick_annual_week_index(annual["weeks"])
+        if 0 <= idx < len(annual["weeks"]):
+            return annual["weeks"][idx]["grid"]
+
     sheets = read_spreadsheet_sheets(path)
     today = datetime.date.today()
     wd = today.weekday()
