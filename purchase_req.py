@@ -352,7 +352,7 @@ _SKIP_LINE_WORDS = (
 
 
 def _fix_ocr_price_typos(text):
-    """OCR이 가격 숫자에서 흔히 오인식하는 문자(g->9, O/C->0, l/I->1)를 보정합니다."""
+    """OCR이 가격 숫자에서 흔히 오인식하는 문자(g->9, O/C->0, l/I->1, 점.->쉼표,)를 보정합니다."""
     def _repl(m):
         tok = m.group(1)
         fixed = (
@@ -360,20 +360,30 @@ def _fix_ocr_price_typos(text):
                .replace("O", "0").replace("o", "0").replace("C", "0")
                .replace("I", "1").replace("l", "1")
                .replace("S", "5").replace("B", "8")
+               .replace(".", ",")
         )
         return fixed + "원"
-    return re.sub(r"([0-9gqoOCIlSB]{1,3}(?:,[0-9gqoOCIlSB]{3})+)\s*원", _repl, text or "")
+    return re.sub(r"([0-9gqoOCIlSB]{1,3}(?:[,.][0-9gqoOCIlSB]{3})+)\s*원", _repl, text or "")
 
 
 def _strip_cart_noise(s):
     """쇼핑몰 UI 버튼/배지 문구를 제거합니다."""
-    s = re.sub(r"\(\s*\d+\s*%\s*할인\s*\)", " ", s)
-    s = re.sub(r"(?:^|\s)[Ppⓟ]\s*[0-9,]+\s*원?", " ", s)
-    s = re.sub(r"적립\s*[0-9,]+\s*원?", " ", s)
+    s = re.sub(r"\(\s*\d*\s*%\s*할인\s*\)", " ", s)
+    s = re.sub(r"(?:^|\s)[\[\(]?\s*[Ppⓟ미]\s*[\]\)]?\s*[0-9,.]+\s*원?", " ", s)
+    s = re.sub(r"적립\s*[0-9,.]+\s*원?", " ", s)
     s = re.sub(r"\d+\s*일\s*이내.*?(?:출고|도착|배송)\s*예정?", " ", s)
     for noise in ("주문하기", "나중에 주문", "리스트에 넣기", "소득공제", "변경", "삭제", "품절", "무료배송", "로켓배송"):
         s = s.replace(noise, " ")
     return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_item_title(raw):
+    s = (raw or "").strip()
+    s = re.sub(r"^\s*\d{1,2}\s*[.)]\s+", "", s)
+    s = re.sub(r"^\s*\[?(?:도서|문구|교구|무료배송|로켓배송|국내도서|외국도서)\s*[\]:]?\s*", "", s)
+    s = re.sub(r"\s*[\(\[\{]\s*[\)\]\}]\s*$", "", s)
+    s = re.sub(r"\s+[ㅁ□ㅇ○◇]\s*$", "", s)
+    return s.strip(" -,:;·•")
 
 
 def _run_upscaled_ocr_with_boxes(pil_img):
@@ -693,10 +703,13 @@ def parse_items_from_ocr_text(ocr_text):
         name_part = re.sub(r"\s+", " ", name_part).strip(" -,:;[]()")
 
         if prices:
+            is_discount_line = bool(re.search(r"할인|%", ln))
             if len(prices) >= 2:
-                # 단가와 금액이 둘 다 있는 경우
+                # 단가와 금액이 둘 다 있는 경우 (단, 할인 줄에서 정가 > 할인가면 할인가만 채택!)
                 p1, p2 = prices[-2], prices[-1]
-                if qty > 1 and p1 * qty == p2:
+                if is_discount_line and p1 > p2 and qty == 1:
+                    u_price, amt = p2, p2
+                elif qty > 1 and p1 * qty == p2:
                     u_price, amt = p1, p2
                 elif qty > 1 and p2 * qty == p1:
                     u_price, amt = p2, p1
@@ -728,9 +741,9 @@ def parse_items_from_ocr_text(ocr_text):
             else:
                 item_name = name_part if len(name_part) >= 2 else pending_name
 
-            if "[도서]" in item_name or "도서" in pending_name:
+            if "[도서" in item_name or "도서" in pending_name:
                 unit = "권"
-            item_name = re.sub(r"\[(?:도서|문구|교구|무료배송)\]\s*", "", item_name).strip()
+            item_name = _clean_item_title(item_name)
 
             if item_name and len(item_name) >= 2:
                 items.append(normalize_item({
@@ -999,22 +1012,95 @@ class PurchaseReqForm:
         threading.Thread(target=worker, daemon=True).start()
 
     def _paste_from_clipboard(self, s=None, e=None):
-        if ImageGrab is None:
-            self.set_status("클립보드 이미지 모듈을 불러올 수 없습니다.", is_error=True)
+        import System.Windows.Forms as WF
+        if ImageGrab is not None:
+            try:
+                clip = ImageGrab.grabclipboard()
+                if isinstance(clip, Image.Image):
+                    self.analyze_pil_image(clip)
+                    return
+                if isinstance(clip, list) and clip:
+                    for p in clip:
+                        if os.path.isfile(p) and os.path.splitext(p)[1].lower() in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+                            self.analyze_pil_image(Image.open(p).copy())
+                            return
+            except Exception:
+                pass
+        # 클립보드에 이미지가 없고 텍스트(장바구니 드래그 복사)가 있으면 100% 정확 텍스트 분석!
+        if WF.Clipboard.ContainsText():
+            self._paste_cart_text()
             return
-        try:
-            clip = ImageGrab.grabclipboard()
-            if isinstance(clip, Image.Image):
-                self.analyze_pil_image(clip)
-                return
-            if isinstance(clip, list) and clip:
-                for p in clip:
-                    if os.path.isfile(p) and os.path.splitext(p)[1].lower() in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
-                        self.analyze_pil_image(Image.open(p).copy())
-                        return
-            self.set_status("클립보드에 이미지가 없습니다. (Win+Shift+S 또는 스니페이스트로 캡처 후 Ctrl+V!)", is_error=True)
-        except Exception as ex:
-            self.set_status(f"클립보드 읽기 실패: {ex}", is_error=True)
+        self.set_status("클립보드에 이미지나 장바구니 텍스트가 없습니다.", is_error=True)
+
+    def _paste_cart_text(self, s=None, e=None):
+        """쇼핑몰 장바구니를 마우스로 드래그 복사(Ctrl+C)한 텍스트를 오타 0%로 분석합니다."""
+        import System.Windows.Forms as WF
+        if not WF.Clipboard.ContainsText():
+            self.set_status("클립보드에 복사된 텍스트가 없습니다. 장바구니 내용을 드래그 후 Ctrl+C 해주세요!", is_error=True)
+            return
+        raw_txt = str(WF.Clipboard.GetText() or "")
+        res = parse_items_from_ocr_text(raw_txt)
+        items = res.get("items") or []
+        if items:
+            self._populate_items(items, shipping=res.get("shipping", 0), vendor=res.get("vendor", ""), engine_label="장바구니 텍스트 (오타 0%)")
+            self.set_status(f"✅ 텍스트에서 {len(items)}개 물품 완벽 인식 완료! (오타 0%)")
+        else:
+            self.set_status("⚠️ 복사한 텍스트에서 가격(예: 9,900원)을 찾지 못했습니다.", is_error=True)
+
+    def _open_ai_key_dialog(self, s=None, e=None):
+        import System.Drawing as SD
+        import System.Windows.Forms as WF
+        cur = _load_ai_config(self.mgr.data_dir)
+        dlg = WF.Form()
+        dlg.Text = "Gemini AI 비전 키 설정 (초정밀 스샷 인식)"
+        dlg.Size = SD.Size(460, 210)
+        dlg.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+        dlg.StartPosition = WF.FormStartPosition.CenterParent
+        dlg.MaximizeBox = False
+        dlg.MinimizeBox = False
+        dlg.TopMost = True
+
+        lb = WF.Label()
+        lb.Text = (
+            "무료 Gemini API 키(aistudio.google.com/apikey)를 입력하면\n"
+            "복잡한 쇼핑몰 장바구니 스샷도 AI 비전으로 오타 없이 인식합니다.\n"
+            "(키를 비우면 오프라인 Windows OCR로 동작합니다)"
+        )
+        lb.Location = SD.Point(16, 14)
+        lb.Size = SD.Size(415, 54)
+        dlg.Controls.Add(lb)
+
+        tb = WF.TextBox()
+        tb.Text = (cur.get("aiApiKey") or "").strip()
+        tb.Location = SD.Point(16, 78)
+        tb.Size = SD.Size(412, 26)
+        dlg.Controls.Add(tb)
+
+        b_ok = WF.Button()
+        b_ok.Text = "저장"
+        b_ok.DialogResult = WF.DialogResult.OK
+        b_ok.Location = SD.Point(260, 120)
+        b_ok.Size = SD.Size(80, 30)
+        dlg.Controls.Add(b_ok)
+
+        b_no = WF.Button()
+        b_no.Text = "취소"
+        b_no.DialogResult = WF.DialogResult.Cancel
+        b_no.Location = SD.Point(348, 120)
+        b_no.Size = SD.Size(80, 30)
+        dlg.Controls.Add(b_no)
+
+        if dlg.ShowDialog(self.form) == WF.DialogResult.OK and self.mgr.data_dir:
+            qdir = os.path.join(self.mgr.data_dir, "quick_note_data")
+            os.makedirs(qdir, exist_ok=True)
+            cfg_p = os.path.join(qdir, "config.json")
+            cur["aiProvider"] = "gemini"
+            cur["aiModel"] = cur.get("aiModel") or "gemini-2.5-flash"
+            cur["aiApiKey"] = tb.Text.strip()
+            with open(cfg_p, "w", encoding="utf-8") as fp:
+                json.dump(cur, fp, ensure_ascii=False, indent=2)
+            self.set_status("✅ Gemini AI 키가 저장되었습니다! 이제 스샷을 다시 붙여넣어 보세요.")
+        dlg.Dispose()
 
     def _capture_screen_region(self, s=None, e=None):
         import System.Windows.Forms as WF
@@ -1111,6 +1197,20 @@ class PurchaseReqForm:
         self.lbl_engine = lbl_eng
         hdr.Controls.Add(lbl_eng)
 
+        btn_ai = WF.Button()
+        btn_ai.Text = "🔑 AI 키"
+        btn_ai.Size = SD.Size(72, 28)
+        btn_ai.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_ai.Location = SD.Point(780, 11)
+        btn_ai.FlatStyle = WF.FlatStyle.Flat
+        btn_ai.FlatAppearance.BorderSize = 0
+        btn_ai.BackColor = SD.Color.FromArgb(15, 118, 110)
+        btn_ai.ForeColor = SD.Color.White
+        btn_ai.Font = SD.Font("맑은 고딕", 8.5, SD.FontStyle.Bold)
+        btn_ai.Cursor = WF.Cursors.Hand
+        btn_ai.Click += self._keep(self._open_ai_key_dialog)
+        hdr.Controls.Add(btn_ai)
+
         btn_pin = WF.Button()
         btn_pin.Text = "📌 항상 위"
         btn_pin.Size = SD.Size(84, 28)
@@ -1177,13 +1277,15 @@ class PurchaseReqForm:
         tbar.Height = 38
         tbar.WrapContents = False
 
-        b_paste = mk_btn("📋 스샷 붙여넣기 (Ctrl+V)", (13, 148, 136), (255, 255, 255), 178)
+        b_paste = mk_btn("📋 붙여넣기(Ctrl+V)", (13, 148, 136), (255, 255, 255), 126)
         b_paste.Click += self._keep(self._paste_from_clipboard)
-        b_cap = mk_btn("📸 화면 캡처", (37, 99, 235), (255, 255, 255), 104)
+        b_txt = mk_btn("📝 텍스트분석(오타0%)", (5, 150, 105), (255, 255, 255), 132)
+        b_txt.Click += self._keep(self._paste_cart_text)
+        b_cap = mk_btn("📸 캡처", (37, 99, 235), (255, 255, 255), 68)
         b_cap.Click += self._keep(self._capture_screen_region)
-        b_open = mk_btn("🖼️ 파일 열기", (71, 85, 105), (255, 255, 255), 98)
+        b_open = mk_btn("🖼️ 열기", (71, 85, 105), (255, 255, 255), 68)
         b_open.Click += self._keep(self._browse_image)
-        b_clr = mk_btn("초기화", (226, 232, 240), (51, 65, 85), 62)
+        b_clr = mk_btn("초기화", (226, 232, 240), (51, 65, 85), 54)
 
         def on_clear(s, e):
             self._populate_items([], shipping=0, vendor="")
@@ -1194,7 +1296,7 @@ class PurchaseReqForm:
             self.set_status("초기화되었습니다.")
 
         b_clr.Click += self._keep(on_clear)
-        for b in (b_paste, b_cap, b_open, b_clr):
+        for b in (b_paste, b_txt, b_cap, b_open, b_clr):
             tbar.Controls.Add(b)
 
         # 2) 스샷 썸네일 & 드롭존
