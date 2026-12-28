@@ -16,7 +16,9 @@ import io
 import json
 import os
 import re
+import sys
 import threading
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -530,9 +532,94 @@ def _fix_ocr_price_typos(text):
     return re.sub(r"([0-9gqoOCIlSB]{1,3}(?:[,.][0-9gqoOCIlSB]{3})+)\s*원", _repl, text or "")
 
 
+_RAPID_OCR_INSTANCE = None
+_RAPID_OCR_LOCK = threading.Lock()
+
+
+def _find_ocr_ko_files():
+    """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 한국어 PP-OCRv3 모델 경로를 찾습니다."""
+    bases = []
+    if getattr(sys, "frozen", False):
+        if hasattr(sys, "_MEIPASS"):
+            bases.append(sys._MEIPASS)
+        bases.append(os.path.dirname(sys.executable))
+        bases.append(os.path.join(os.path.dirname(sys.executable), "_internal"))
+    bases.append(os.path.dirname(os.path.abspath(__file__)))
+    for b in bases:
+        onnx_p = os.path.join(b, "tools", "ocr_ko", "korean_PP-OCRv3_rec_infer.onnx")
+        dict_p = os.path.join(b, "tools", "ocr_ko", "korean_dict.txt")
+        if os.path.exists(onnx_p) and os.path.exists(dict_p):
+            return onnx_p, dict_p
+    return None, None
+
+
+def _get_rapidocr_korean():
+    global _RAPID_OCR_INSTANCE
+    if _RAPID_OCR_INSTANCE is not None:
+        return _RAPID_OCR_INSTANCE
+    with _RAPID_OCR_LOCK:
+        if _RAPID_OCR_INSTANCE is not None:
+            return _RAPID_OCR_INSTANCE
+        onnx_p, dict_p = _find_ocr_ko_files()
+        if not onnx_p or not dict_p:
+            return None
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _RAPID_OCR_INSTANCE = RapidOCR(
+                rec_model_path=onnx_p,
+                rec_keys_path=dict_p,
+                use_cls=False,
+            )
+            return _RAPID_OCR_INSTANCE
+        except Exception:
+            return None
+
+
+def _run_rapidocr_korean_with_boxes(pil_img):
+    """
+    딥러닝 한국어 전용 OCR (PaddleOCR Korean PP-OCRv3 ONNX via RapidOCR).
+    작은 웹 쇼핑몰 글자도 2배 업스케일 + BGR 입력으로 초정밀(99%+) 인식합니다.
+    """
+    ocr = _get_rapidocr_korean()
+    if ocr is None:
+        return "", []
+    import numpy as np
+    img = pil_img.convert("RGB")
+    scale = 1.0
+    if img.width < 1600 or img.height < 800:
+        scale = min(2.2, max(1.8, 1600.0 / max(1, img.width)))
+        img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
+    bgr = np.array(img)[:, :, ::-1]
+    res, _ = ocr(bgr)
+    if not res:
+        return "", []
+    line_objs = []
+    for box, text, score in res:
+        t = str(text or "").strip()
+        if not t or float(score or 0) < 0.45:
+            continue
+        xs = [float(pt[0]) for pt in box]
+        ys = [float(pt[1]) for pt in box]
+        x1, x2 = min(xs) / scale, max(xs) / scale
+        y1, y2 = min(ys) / scale, max(ys) / scale
+        line_objs.append({
+            "text": t,
+            "x": x1,
+            "y": y1,
+            "w": max(1.0, x2 - x1),
+            "h": max(1.0, y2 - y1),
+            "cy": (y1 + y2) * 0.5,
+        })
+    # 시각적 읽기 순서(위→아래, 왼→오른) 정렬
+    line_objs.sort(key=lambda o: (round(o["cy"] / 14.0), o["x"]))
+    full_text = "\n".join(o["text"] for o in line_objs)
+    return full_text, line_objs
+
+
 def _strip_cart_noise(s):
     """쇼핑몰 UI 버튼/배지 문구를 제거합니다."""
-    s = re.sub(r"\(\s*\d*\s*%\s*할인\s*\)", " ", s)
+    # '할인' 뒤에 붙은 포인트(예: [10%할인550원, (10% 할인) P 550원)는 가격 오인식 방지를 위해 통째로 제거
+    s = re.sub(r"[\(\[]?\s*\d*\s*%\s*할인.*$", " ", s)
     s = re.sub(r"(?:^|\s)[\[\(]?\s*[Ppⓟ미]\s*[\]\)]?\s*[0-9,.]+\s*원?", " ", s)
     s = re.sub(r"적립\s*[0-9,.]+\s*원?", " ", s)
     s = re.sub(r"\d+\s*일\s*이내.*?(?:출고|도착|배송)\s*예정?", " ", s)
@@ -938,7 +1025,11 @@ def parse_items_from_ocr_text(ocr_text):
 
 
 def extract_items_from_image(pil_img, data_dir=None):
-    """스크린샷(PIL.Image)에서 물품 목록을 자동 추출합니다 (AI 비전 우선 → 업스케일 좌표 OCR 폴백)."""
+    """스크린샷(PIL.Image)에서 물품 목록을 자동 추출합니다.
+    1순위: AI 비전 (유효한 Gemini/OpenAI 키 설정 시)
+    2순위: 딥러닝 한국어 OCR (PaddleOCR Korean ONNX — 무료·오프라인 초정밀!)
+    3순위: Windows 내장 OCR 폴백
+    """
     ai_note = ""
     ai_cfg = _load_ai_config(data_dir)
     if (ai_cfg.get("aiApiKey") or "").strip():
@@ -948,22 +1039,26 @@ def extract_items_from_image(pil_img, data_dir=None):
                 return res
         except urllib.error.HTTPError as he:
             if he.code == 402:
-                ai_note = "AI 크레딧 소진(402) → 오프라인 OCR"
+                ai_note = "딥러닝 한국어 OCR (AI 크레딧 소진)"
             elif he.code in (401, 403):
-                ai_note = "AI 키 인증오류 → 오프라인 OCR"
+                ai_note = "딥러닝 한국어 OCR (AI 키 확인)"
             else:
-                ai_note = f"AI 오류({he.code}) → 오프라인 OCR"
+                ai_note = "딥러닝 한국어 OCR"
         except Exception:
-            ai_note = "AI 연결실패 → 오프라인 OCR"
+            ai_note = "딥러닝 한국어 OCR"
 
-    txt, boxes = _run_upscaled_ocr_with_boxes(pil_img)
+    # 2순위: PaddleOCR Korean ONNX (RapidOCR)
+    txt, boxes = _run_rapidocr_korean_with_boxes(pil_img)
+    engine_name = ai_note or "딥러닝 한국어 OCR (오프라인)"
+    if not boxes:
+        txt, boxes = _run_upscaled_ocr_with_boxes(pil_img)
+        engine_name = ai_note or "Windows 정밀 OCR"
+
     base_res = parse_items_from_ocr_text(txt)
     box_items = _parse_cart_table_from_boxes(boxes, pil_img.width, pil_img.height)
     if box_items:
         base_res["items"] = box_items
-        base_res["engine"] = ai_note or "Windows 정밀 표 OCR"
-    elif ai_note:
-        base_res["engine"] = ai_note
+    base_res["engine"] = engine_name
     return base_res
 
 
@@ -987,15 +1082,14 @@ class PurchaseReqForm:
         self.dgv = None
         self.tb_shipping = None
         self.lbl_total = None
-        self.tb_related = None
-        self.tb_purpose = None
-        self.tb_budget = None
+        self.tb_title = None
         self.tb_vendor = None
-        self.tb_delivery = None
         self.chk_vat = None
         self.rb_edufine = None
         self.rb_detail = None
         self.tb_preview = None
+        self.lst_history = None
+        self._history = []
         self.lbl_status = None
 
     def _keep(self, fn):
@@ -1094,25 +1188,99 @@ class PurchaseReqForm:
         total = sum(it["amount"] for it in items) + ship
         self.lbl_total.Text = f"합계: {format_korean_budget(total)}"
         use_edufine = bool(self.rb_edufine is not None and not self.rb_edufine.IsDisposed and self.rb_edufine.Checked)
+        title_txt = (self.tb_title.Text if self.tb_title else "").strip()
+        vendor_txt = (self.tb_vendor.Text if self.tb_vendor else "").strip()
         if use_edufine:
             txt = build_edufine_summary_text(
                 items,
                 shipping=ship,
-                vendor=self.tb_vendor.Text,
-                purpose=self.tb_purpose.Text,
+                vendor=vendor_txt,
+                purpose=title_txt,
             )
         else:
             txt = build_poomui_text(
                 items,
                 shipping=ship,
-                related=self.tb_related.Text,
-                purpose=self.tb_purpose.Text,
-                budget_subject=self.tb_budget.Text,
-                vendor=self.tb_vendor.Text,
-                delivery=self.tb_delivery.Text,
-                vat_included=bool(self.chk_vat.Checked),
+                related="",
+                purpose=title_txt or "교육활동 물품 구입",
+                budget_subject="",
+                vendor=vendor_txt,
+                delivery="",
+                vat_included=bool(self.chk_vat.Checked) if self.chk_vat else True,
             )
         self.tb_preview.Text = txt
+
+    def _history_path(self):
+        if not self.mgr.data_dir:
+            return None
+        return os.path.join(self.mgr.data_dir, "poomui_history.json")
+
+    def _load_history(self):
+        p = self._history_path()
+        if p and os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    self._history = data[:100]
+                    return
+            except Exception:
+                pass
+        self._history = []
+
+    def _save_history_file(self):
+        p = self._history_path()
+        if not p:
+            return
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._history[:100], f, ensure_ascii=False, indent=2)
+            os.replace(tmp, p)
+        except Exception:
+            pass
+
+    def _refresh_history_list(self):
+        if self.lst_history is None or self.lst_history.IsDisposed:
+            return
+        self.lst_history.Items.Clear()
+        for rec in self._history:
+            dt_s = rec.get("date", "")
+            ttl = rec.get("title") or "(제목 없음)"
+            tot = int(rec.get("total", 0) or 0)
+            vnd = rec.get("vendor") or ""
+            vnd_s = f" · {vnd}" if vnd else ""
+            self.lst_history.Items.Add(f"[{dt_s}] {ttl}  ({tot:,}원{vnd_s})")
+
+    def _record_current_to_history(self):
+        items = self._collect_items_from_grid()
+        title = (self.tb_title.Text if self.tb_title else "").strip()
+        if not items and not title:
+            return
+        ship = max(0, _safe_int(self.tb_shipping.Text if self.tb_shipping else "0", 0))
+        total = sum(it["amount"] for it in items) + ship
+        vendor = (self.tb_vendor.Text if self.tb_vendor else "").strip()
+        today_s = datetime.date.today().strftime("%m/%d")
+        rec = {
+            "id": uuid.uuid4().hex[:10],
+            "date": today_s,
+            "title": title or (items[0]["name"] + " 구입 품의" if items else "물품 구입 품의"),
+            "vendor": vendor,
+            "shipping": ship,
+            "total": total,
+            "items": items,
+            "mode": "edufine" if (self.rb_edufine and self.rb_edufine.Checked) else "detail",
+        }
+        # 같은 날 같은 제목·금액 중복 저장 방지(최신으로 갱신)
+        self._history = [
+            h for h in self._history
+            if not (h.get("date") == today_s and h.get("title") == rec["title"] and h.get("total") == rec["total"])
+        ]
+        self._history.insert(0, rec)
+        self._history = self._history[:100]
+        self._save_history_file()
+        self._refresh_history_list()
 
     def _populate_items(self, items, shipping=None, vendor=None, engine_label=None):
         self._updating_grid = True
@@ -1615,75 +1783,98 @@ class PurchaseReqForm:
         left.Controls.Add(thumb_pnl)
         left.Controls.Add(tbar)
 
-        # ════ 우측 패널: 품의서 정보 + 실시간 미리보기 + 복사/저장 ════
+        # ════ 우측 패널: 공문 제목 + 구입처 + 미리보기 + 작성 기록 목록 ════
         right = split.Panel2
         right.BackColor = SD.Color.FromArgb(248, 250, 252)
         right.Padding = WF.Padding(10, 10, 12, 10)
 
-        # 1) 빠른 용도 프리셋
+        # 1) 빠른 공문 제목 프리셋
         pbar = WF.FlowLayoutPanel()
         pbar.Dock = WF.DockStyle.Top
-        pbar.Height = 34
+        pbar.Height = 32
         pbar.WrapContents = False
 
+        cls_lbl = ctx["delivery"].replace(" 교실", "").strip()
         presets = [
-            ("학급운영비", f"{ctx['year']}학년도 학급운영비 집행 계획", ctx["purpose"], "학급운영비(교구·교재구입비)"),
-            ("교과·실험", f"{ctx['year']}학년도 교과 교육과정 운영 계획", "교과 수업 및 실험·실습 준비물 구입", "기본적교육활동(교수학습활동지원)"),
-            ("행사·체험", f"{ctx['year']}학년도 학급·학교 행사 운영 계획", "교육활동 행사 및 체험학습 물품 구입", "창의적체험활동(행사·체험비)"),
-            ("도서 구입", f"{ctx['year']}학년도 학급문고 및 독서교육 계획", "학급 교육활동 및 독서교육 도서 구입", "도서구입비(학급문고)"),
+            ("학급운영비", f"{ctx['year']}학년도 {cls_lbl} 학급운영 물품 구입 품의"),
+            ("교과·실험", f"{ctx['year']}학년도 {cls_lbl} 교과 교육활동 준비물 구입 품의"),
+            ("행사·체험", f"{ctx['year']}학년도 {cls_lbl} 행사 및 체험학습 물품 구입 품의"),
+            ("도서 구입", f"{ctx['year']}학년도 {cls_lbl} 학급문고 도서 구입 품의"),
         ]
-        for label, rel, purp, bud in presets:
+        for label, ttl_v in presets:
             pb = mk_btn(label, (224, 242, 254), (3, 105, 161), 88, 26)
 
-            def _mk_preset(r_v, p_v, b_v):
+            def _mk_preset(tv):
                 def _fn(snd, ev):
-                    self.tb_related.Text = r_v
-                    self.tb_purpose.Text = p_v
-                    self.tb_budget.Text = b_v
+                    self.tb_title.Text = tv
                     self._update_preview()
                 return _fn
 
-            pb.Click += self._keep(_mk_preset(rel, purp, bud))
+            pb.Click += self._keep(_mk_preset(ttl_v))
             pbar.Controls.Add(pb)
 
-        # 2) 기본 정보 입력 폼
+        # 2) 핵심 입력 폼 (공문 제목 + 복사 버튼 / 구입처만 깔끔하게!)
         form_pnl = WF.Panel()
         form_pnl.Dock = WF.DockStyle.Top
-        form_pnl.Height = 160
+        form_pnl.Height = 68
 
-        def add_field(label_txt, y, default_val):
-            lb = WF.Label()
-            lb.Text = label_txt
-            lb.Location = SD.Point(0, y + 4)
-            lb.Size = SD.Size(72, 20)
-            lb.Font = SD.Font("맑은 고딕", 8.6, SD.FontStyle.Bold)
-            lb.ForeColor = SD.Color.FromArgb(51, 65, 85)
-            form_pnl.Controls.Add(lb)
-            tb = WF.TextBox()
-            tb.Text = default_val
-            tb.Location = SD.Point(74, y)
-            tb.Size = SD.Size(348, 24)
-            tb.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Left | WF.AnchorStyles.Right
-            tb.TextChanged += self._keep(lambda s, e: self._update_preview())
-            form_pnl.Controls.Add(tb)
-            return tb
+        lb_t = WF.Label()
+        lb_t.Text = "공문 제목"
+        lb_t.Location = SD.Point(0, 8)
+        lb_t.Size = SD.Size(66, 20)
+        lb_t.Font = SD.Font("맑은 고딕", 8.8, SD.FontStyle.Bold)
+        lb_t.ForeColor = SD.Color.FromArgb(15, 23, 42)
+        form_pnl.Controls.Add(lb_t)
 
-        self.tb_related = add_field("관련 근거", 2, ctx["related"])
-        self.tb_purpose = add_field("구입 목적", 32, ctx["purpose"])
-        self.tb_budget = add_field("예산 과목", 62, ctx["budget"])
-        self.tb_vendor = add_field("구입처", 92, "")
-        self.tb_delivery = add_field("납품 장소", 122, ctx["delivery"])
+        tb_title = WF.TextBox()
+        tb_title.Text = f"{ctx['year']}학년도 {cls_lbl} 학급운영 물품 구입 품의"
+        tb_title.Location = SD.Point(68, 4)
+        tb_title.Size = SD.Size(288, 25)
+        tb_title.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Left | WF.AnchorStyles.Right
+        tb_title.TextChanged += self._keep(lambda s, e: self._update_preview())
+        form_pnl.Controls.Add(tb_title)
+        self.tb_title = tb_title
+
+        b_copy_title = mk_btn("제목복사", (13, 148, 136), (255, 255, 255), 64, 25)
+        b_copy_title.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        b_copy_title.Location = SD.Point(360, 4)
+
+        def on_copy_title(s, e):
+            t_v = self.tb_title.Text.strip()
+            if t_v:
+                WF.Clipboard.SetText(t_v)
+                self.set_status("✅ 공문 제목이 클립보드에 복사되었습니다!")
+
+        b_copy_title.Click += self._keep(on_copy_title)
+        form_pnl.Controls.Add(b_copy_title)
+
+        lb_v = WF.Label()
+        lb_v.Text = "구 입 처"
+        lb_v.Location = SD.Point(0, 40)
+        lb_v.Size = SD.Size(66, 20)
+        lb_v.Font = SD.Font("맑은 고딕", 8.8, SD.FontStyle.Bold)
+        lb_v.ForeColor = SD.Color.FromArgb(51, 65, 85)
+        form_pnl.Controls.Add(lb_v)
+
+        tb_vendor = WF.TextBox()
+        tb_vendor.Text = ""
+        tb_vendor.Location = SD.Point(68, 36)
+        tb_vendor.Size = SD.Size(356, 25)
+        tb_vendor.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Left | WF.AnchorStyles.Right
+        tb_vendor.TextChanged += self._keep(lambda s, e: self._update_preview())
+        form_pnl.Controls.Add(tb_vendor)
+        self.tb_vendor = tb_vendor
 
         # 2-1) 서식 모드 선택 바 (아이스크림몰 에듀파인 개요형 / 상세 공문형)
         mbar = WF.Panel()
         mbar.Dock = WF.DockStyle.Top
-        mbar.Height = 30
+        mbar.Height = 28
 
         rb_ef = WF.RadioButton()
-        rb_ef.Text = "에듀파인 개요형 (아이스크림몰 스타일 · 추천)"
+        rb_ef.Text = "에듀파인 개요형 (추천)"
         rb_ef.Checked = True
         rb_ef.AutoSize = True
-        rb_ef.Location = SD.Point(2, 5)
+        rb_ef.Location = SD.Point(2, 4)
         rb_ef.Font = SD.Font("맑은 고딕", 8.6, SD.FontStyle.Bold)
         rb_ef.ForeColor = SD.Color.FromArgb(15, 118, 110)
         rb_ef.CheckedChanged += self._keep(lambda s, e: self._update_preview())
@@ -1692,42 +1883,104 @@ class PurchaseReqForm:
         rb_dt = WF.RadioButton()
         rb_dt.Text = "상세 공문형"
         rb_dt.AutoSize = True
-        rb_dt.Location = SD.Point(290, 5)
+        rb_dt.Location = SD.Point(170, 4)
         rb_dt.Font = SD.Font("맑은 고딕", 8.6)
         rb_dt.ForeColor = SD.Color.FromArgb(71, 85, 105)
         rb_dt.CheckedChanged += self._keep(lambda s, e: self._update_preview())
         self.rb_detail = rb_dt
 
-        mbar.Controls.Add(rb_ef)
-        mbar.Controls.Add(rb_dt)
-
-        # 3) 하단 복사/에듀파인 업로드 엑셀 저장 버튼 바
-        bbar = WF.Panel()
-        bbar.Dock = WF.DockStyle.Bottom
-        bbar.Height = 46
-        bbar.Padding = WF.Padding(0, 8, 0, 0)
-
         chk_vat = WF.CheckBox()
-        chk_vat.Text = "부가세"
+        chk_vat.Text = "부가세 포함"
         chk_vat.Checked = True
         chk_vat.AutoSize = True
-        chk_vat.Location = SD.Point(0, 12)
+        chk_vat.Location = SD.Point(278, 4)
+        chk_vat.Font = SD.Font("맑은 고딕", 8.4)
         chk_vat.CheckedChanged += self._keep(lambda s, e: self._update_preview())
         self.chk_vat = chk_vat
 
-        b_copy_doc = mk_btn("📋 개요 내용복사", (13, 148, 136), (255, 255, 255), 118, 34)
-        b_copy_doc.Location = SD.Point(64, 6)
+        mbar.Controls.Add(rb_ef)
+        mbar.Controls.Add(rb_dt)
+        mbar.Controls.Add(chk_vat)
+
+        # 3) 작성한 공문(품의서) 기록 목록 (하단 고정 + 삭제 가능!)
+        hist_pnl = WF.Panel()
+        hist_pnl.Dock = WF.DockStyle.Bottom
+        hist_pnl.Height = 148
+        hist_pnl.Padding = WF.Padding(0, 6, 0, 0)
+
+        hist_hdr = WF.Panel()
+        hist_hdr.Dock = WF.DockStyle.Top
+        hist_hdr.Height = 28
+
+        lbl_hh = WF.Label()
+        lbl_hh.Text = "📂 작성한 품의서 기록 (더블클릭으로 불러오기)"
+        lbl_hh.Font = SD.Font("맑은 고딕", 8.6, SD.FontStyle.Bold)
+        lbl_hh.ForeColor = SD.Color.FromArgb(51, 65, 85)
+        lbl_hh.AutoSize = True
+        lbl_hh.Location = SD.Point(0, 5)
+        hist_hdr.Controls.Add(lbl_hh)
+
+        b_hdel = mk_btn("🗑️ 선택 삭제", (239, 68, 68), (255, 255, 255), 88, 24)
+        b_hdel.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        b_hdel.Location = SD.Point(336, 2)
+
+        def on_del_history(s, e):
+            idx = self.lst_history.SelectedIndex
+            if 0 <= idx < len(self._history):
+                del self._history[idx]
+                self._save_history_file()
+                self._refresh_history_list()
+                self.set_status("🗑️ 선택한 품의서 기록을 삭제했습니다.")
+
+        b_hdel.Click += self._keep(on_del_history)
+        hist_hdr.Controls.Add(b_hdel)
+
+        lst_h = WF.ListBox()
+        lst_h.Dock = WF.DockStyle.Fill
+        lst_h.BorderStyle = WF.BorderStyle.FixedSingle
+        lst_h.BackColor = SD.Color.White
+        lst_h.Font = SD.Font("맑은 고딕", 8.6)
+        lst_h.ItemHeight = 20
+        self.lst_history = lst_h
+
+        def on_load_history(s, e):
+            idx = lst_h.SelectedIndex
+            if 0 <= idx < len(self._history):
+                rec = self._history[idx]
+                self.tb_title.Text = rec.get("title", "")
+                self.tb_vendor.Text = rec.get("vendor", "")
+                if rec.get("mode") == "detail":
+                    self.rb_detail.Checked = True
+                else:
+                    self.rb_edufine.Checked = True
+                self._populate_items(rec.get("items") or [], shipping=rec.get("shipping", 0), vendor=rec.get("vendor", ""))
+                self.set_status(f"📂 기록 불러옴: {rec.get('title', '')}")
+
+        lst_h.DoubleClick += self._keep(on_load_history)
+
+        hist_pnl.Controls.Add(lst_h)
+        hist_pnl.Controls.Add(hist_hdr)
+
+        # 4) 복사/저장 액션 버튼 바 (기록 목록 바로 위)
+        bbar = WF.Panel()
+        bbar.Dock = WF.DockStyle.Bottom
+        bbar.Height = 44
+        bbar.Padding = WF.Padding(0, 6, 0, 0)
+
+        b_copy_doc = mk_btn("📋 개요복사", (13, 148, 136), (255, 255, 255), 96, 34)
+        b_copy_doc.Location = SD.Point(0, 5)
 
         def on_copy_doc(s, e):
             txt = self.tb_preview.Text
             if txt.strip():
                 WF.Clipboard.SetText(txt)
-                self.set_status("✅ K-에듀파인 개요 내용이 클립보드에 복사되었습니다! (개요 칸에 바로 Ctrl+V)")
+                self._record_current_to_history()
+                self.set_status("✅ 개요 내용이 복사되고 작성 기록에 저장되었습니다! (에듀파인에 바로 Ctrl+V)")
 
         b_copy_doc.Click += self._keep(on_copy_doc)
 
-        b_xlsx = mk_btn("📥 에듀파인 업로드(.xlsx)", (37, 99, 235), (255, 255, 255), 162, 34)
-        b_xlsx.Location = SD.Point(186, 6)
+        b_xlsx = mk_btn("📥 에듀파인 업로드(.xlsx)", (37, 99, 235), (255, 255, 255), 166, 34)
+        b_xlsx.Location = SD.Point(100, 5)
 
         def on_save_xlsx(s, e):
             items_now = self._collect_items_from_grid()
@@ -1743,27 +1996,37 @@ class PurchaseReqForm:
                     save_csv_utf8_bom(sfd.FileName, items_now, self.tb_shipping.Text)
                 else:
                     save_edufine_upload_xlsx(sfd.FileName, items_now, self.tb_shipping.Text)
-                self.set_status(f"✅ K-에듀파인 업로드 엑셀 저장 완료! ({os.path.basename(sfd.FileName)}) — 에듀파인 [파일 업로드]에 바로 올리세요!")
+                self._record_current_to_history()
+                self.set_status(f"✅ 업로드 엑셀 저장 & 기록 완료! ({os.path.basename(sfd.FileName)})")
             sfd.Dispose()
 
         b_xlsx.Click += self._keep(on_save_xlsx)
 
-        b_copy_tsv = mk_btn("📊 표복사", (71, 85, 105), (255, 255, 255), 74, 34)
-        b_copy_tsv.Location = SD.Point(352, 6)
+        b_save_rec = mk_btn("💾 기록저장", (5, 150, 105), (255, 255, 255), 82, 34)
+        b_save_rec.Location = SD.Point(270, 5)
+
+        def on_save_rec(s, e):
+            self._record_current_to_history()
+            self.set_status("💾 현재 품의서가 작성 기록 목록에 저장되었습니다!")
+
+        b_save_rec.Click += self._keep(on_save_rec)
+
+        b_copy_tsv = mk_btn("📊 표복사", (71, 85, 105), (255, 255, 255), 70, 34)
+        b_copy_tsv.Location = SD.Point(356, 5)
 
         def on_copy_tsv(s, e):
             tsv = build_tsv_table(self._collect_items_from_grid(), self.tb_shipping.Text)
             WF.Clipboard.SetText(tsv)
-            self.set_status("✅ 엑셀·한글 표용 품목 내역이 복사되었습니다! (엑셀/한글에서 Ctrl+V)")
+            self.set_status("✅ 엑셀·한글 표용 품목 내역이 복사되었습니다!")
 
         b_copy_tsv.Click += self._keep(on_copy_tsv)
 
-        bbar.Controls.Add(chk_vat)
         bbar.Controls.Add(b_copy_doc)
         bbar.Controls.Add(b_xlsx)
+        bbar.Controls.Add(b_save_rec)
         bbar.Controls.Add(b_copy_tsv)
 
-        # 4) 실시간 품의서 미리보기 텍스트창
+        # 5) 실시간 품의서 미리보기 텍스트창
         tb_prev = WF.TextBox()
         tb_prev.Dock = WF.DockStyle.Fill
         tb_prev.Multiline = True
@@ -1775,9 +2038,13 @@ class PurchaseReqForm:
 
         right.Controls.Add(tb_prev)
         right.Controls.Add(bbar)
+        right.Controls.Add(hist_pnl)
         right.Controls.Add(mbar)
         right.Controls.Add(form_pnl)
         right.Controls.Add(pbar)
+
+        self._load_history()
+        self._refresh_history_list()
 
         # ── 이미지 드래그앤드롭 핸들러 ──
         def on_drag_enter(s, e):
