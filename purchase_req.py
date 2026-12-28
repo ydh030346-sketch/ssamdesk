@@ -180,7 +180,7 @@ def build_poomui_text(items, shipping=0, related="", purpose="", budget_subject=
 
     lines.append("")
     lines.append("붙임  물품 구입 내역서(견적서) 1부.  끝.")
-    return "\n".join(lines)
+    return "\r\n".join(lines)
 
 
 def build_tsv_table(items, shipping=0):
@@ -196,7 +196,7 @@ def build_tsv_table(items, shipping=0):
         rows.append(f"\t배송비\t\t식\t1\t{shipping}\t{shipping}")
     total = sum(it["amount"] for it in clean_items) + shipping
     rows.append(f"\t합계\t\t\t\t\t{total}")
-    return "\n".join(rows)
+    return "\r\n".join(rows)
 
 
 def save_csv_utf8_bom(path, items, shipping=0):
@@ -346,13 +346,254 @@ _SKIP_LINE_WORDS = (
     "주문금액", "할인금액", "즉시할인", "쿠폰", "적립", "포인트", "장바구니", "주문하기",
     "선택삭제", "전체선택", "품절", "배송예정", "도착예정", "무료배송", "상품정보",
     "상품명", "단가", "수량", "금액", "비고", "연번", "규격", "단위", "부가세",
+    "소득공제", "나중에주문", "리스트에넣기", "출고예정", "배송정보", "변경", "삭제",
+    "주문", "도서소득공제", "오늘출발", "내일도착", "로켓배송", "새벽배송",
 )
+
+
+def _fix_ocr_price_typos(text):
+    """OCR이 가격 숫자에서 흔히 오인식하는 문자(g->9, O/C->0, l/I->1)를 보정합니다."""
+    def _repl(m):
+        tok = m.group(1)
+        fixed = (
+            tok.replace("g", "9").replace("q", "9")
+               .replace("O", "0").replace("o", "0").replace("C", "0")
+               .replace("I", "1").replace("l", "1")
+               .replace("S", "5").replace("B", "8")
+        )
+        return fixed + "원"
+    return re.sub(r"([0-9gqoOCIlSB]{1,3}(?:,[0-9gqoOCIlSB]{3})+)\s*원", _repl, text or "")
+
+
+def _strip_cart_noise(s):
+    """쇼핑몰 UI 버튼/배지 문구를 제거합니다."""
+    s = re.sub(r"\(\s*\d+\s*%\s*할인\s*\)", " ", s)
+    s = re.sub(r"(?:^|\s)[Ppⓟ]\s*[0-9,]+\s*원?", " ", s)
+    s = re.sub(r"적립\s*[0-9,]+\s*원?", " ", s)
+    s = re.sub(r"\d+\s*일\s*이내.*?(?:출고|도착|배송)\s*예정?", " ", s)
+    for noise in ("주문하기", "나중에 주문", "리스트에 넣기", "소득공제", "변경", "삭제", "품절", "무료배송", "로켓배송"):
+        s = s.replace(noise, " ")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _run_upscaled_ocr_with_boxes(pil_img):
+    """
+    작은 웹 글자 인식률을 높이기 위해 2.2배 업스케일 + 샤프닝 후
+    Windows WinRT OCR로 (text, x, y, w, h) 단어 목록을 추출합니다.
+    """
+    from PIL import ImageEnhance
+    img = pil_img.convert("RGB")
+    scale = 1.0
+    if img.width < 1500 or img.height < 800:
+        scale = min(2.5, max(1.8, 1600.0 / max(1, img.width)))
+        img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
+        img = ImageEnhance.Sharpness(img).enhance(1.35)
+        img = ImageEnhance.Contrast(img).enhance(1.12)
+
+    try:
+        import asyncio
+        from winrt.windows.graphics.imaging import BitmapDecoder
+        from winrt.windows.media.ocr import OcrEngine
+        from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
+        from winrt.windows.globalization import Language
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        async def _ocr_boxes():
+            stream = InMemoryRandomAccessStream()
+            writer = DataWriter(stream)
+            writer.write_bytes(png_bytes)
+            await writer.store_async()
+            await writer.flush_async()
+            stream.seek(0)
+            decoder = await BitmapDecoder.create_async(stream)
+            bitmap = await decoder.get_software_bitmap_async()
+            engine = None
+            try:
+                lang = Language("ko-KR")
+                if OcrEngine.is_language_supported(lang):
+                    engine = OcrEngine.try_create_from_language(lang)
+            except Exception:
+                pass
+            if engine is None:
+                engine = OcrEngine.try_create_from_user_profile_languages()
+            if engine is None:
+                return "", []
+            res = await engine.recognize_async(bitmap)
+            line_objs = []
+            for ln in res.lines:
+                words = list(ln.words)
+                if not words:
+                    continue
+                x1 = min(w.bounding_rect.x for w in words)
+                y1 = min(w.bounding_rect.y for w in words)
+                x2 = max(w.bounding_rect.x + w.bounding_rect.width for w in words)
+                y2 = max(w.bounding_rect.y + w.bounding_rect.height for w in words)
+                line_objs.append({
+                    "text": ln.text.strip(),
+                    "x": float(x1) / scale,
+                    "y": float(y1) / scale,
+                    "w": float(x2 - x1) / scale,
+                    "h": float(y2 - y1) / scale,
+                    "cy": float((y1 + y2) * 0.5) / scale,
+                })
+            full_text = "\n".join(o["text"] for o in line_objs)
+            return full_text, line_objs
+
+        return asyncio.run(_ocr_boxes())
+    except Exception:
+        if doc_toolkit and hasattr(doc_toolkit, "run_windows_ocr_pil"):
+            return doc_toolkit.run_windows_ocr_pil(img), []
+        return "", []
+
+
+def _parse_cart_table_from_boxes(line_objs, img_w, img_h):
+    """
+    좌표 기반 장바구니 표 파서:
+    YES24·알라딘·교보문고·아이스크림몰·쿠팡처럼 '상품정보 | 수량 | 상품금액 | 배송정보 | 주문'
+    가로 컬럼 구조로 된 장바구니에서 품명·단가·수량·금액을 수학적으로(단가×수량=금액) 정확히 매칭합니다.
+    """
+    if not line_objs:
+        return None
+
+    # 헤더 행(상품정보 / 수량 / 상품금액) 찾기
+    hdr_y = -1.0
+    col_qty_x = None
+    col_amt_x = None
+    col_ship_x = None
+    for o in line_objs:
+        c = re.sub(r"\s+", "", o["text"])
+        if c in ("상품정보", "상품명", "품명", "품목"):
+            hdr_y = max(hdr_y, o["y"] + o["h"])
+        elif c == "수량":
+            col_qty_x = o["x"]
+            hdr_y = max(hdr_y, o["y"] + o["h"])
+        elif c in ("상품금액", "금액", "주문금액", "합계금액"):
+            col_amt_x = o["x"]
+            hdr_y = max(hdr_y, o["y"] + o["h"])
+        elif c in ("배송정보", "배송비", "주문"):
+            if col_ship_x is None or o["x"] < col_ship_x:
+                col_ship_x = o["x"]
+
+    # 표 컬럼 헤더가 감지되지 않으면 None (일반 줄 파서로 넘김)
+    if col_amt_x is None and col_qty_x is None:
+        return None
+
+    body = [o for o in line_objs if o["y"] >= hdr_y - 4]
+    if not body:
+        return None
+
+    # 배송/주문 컬럼(오른쪽 끝) 노이즈 제거
+    if col_ship_x is not None:
+        body = [o for o in body if o["x"] < col_ship_x - 10]
+
+    # 오른쪽 상품금액 열에 있는 금액(예: 108,900원)을 행(item)의 앵커로 잡기
+    won_re = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,7})\s*원?")
+    amt_x_min = (col_amt_x - 45) if col_amt_x is not None else (img_w * 0.45)
+    amt_x_max = (col_ship_x - 10) if col_ship_x is not None else (img_w * 0.85)
+
+    anchors = []
+    for o in body:
+        txt = _fix_ocr_price_typos(o["text"])
+        if amt_x_min <= o["x"] <= amt_x_max:
+            ms = list(won_re.finditer(txt))
+            if ms:
+                val = _safe_int(ms[-1].group(1), 0)
+                if val >= 100:
+                    anchors.append((o["cy"], val, o))
+
+    if not anchors:
+        return None
+
+    anchors.sort(key=lambda a: a[0])
+    items = []
+    for idx, (ay, amt_val, _) in enumerate(anchors):
+        y_top = (anchors[idx - 1][0] + ay) / 2.0 if idx > 0 else (hdr_y - 2)
+        y_bot = (ay + anchors[idx + 1][0]) / 2.0 if idx + 1 < len(anchors) else (img_h + 10)
+        band = [o for o in body if y_top <= o["cy"] <= y_bot]
+
+        # 1) 수량 추출 (수량 컬럼 우선)
+        qty_cands = []
+        if col_qty_x is not None:
+            for o in band:
+                if abs(o["x"] - col_qty_x) <= 55:
+                    for nm in re.findall(r"\b([1-9][0-9]{0,2})\b", o["text"]):
+                        qty_cands.append(int(nm))
+
+        # 2) 왼쪽 상품정보 컬럼에서 품명과 단가 후보 추출
+        info_x_max = (col_qty_x - 15) if col_qty_x is not None else (amt_x_min - 15)
+        info_lines = sorted([o for o in band if o["x"] < info_x_max], key=lambda o: o["y"])
+
+        unit_price_cands = []
+        name_cands = []
+        unit = "개"
+        for o in info_lines:
+            raw_t = _fix_ocr_price_typos(o["text"])
+            if "[도서]" in raw_t or "도서" in raw_t:
+                unit = "권"
+            # 포인트/적립금 제외
+            cleaned = _strip_cart_noise(raw_t)
+            for pm in re.finditer(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,7})\s*원", cleaned):
+                pv = _safe_int(pm.group(1), 0)
+                if pv >= 100:
+                    unit_price_cands.append(pv)
+            # 순수 품명 후보 (가격/숫자 위주 줄 제외)
+            nm_only = re.sub(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s*원?", " ", cleaned)
+            nm_only = re.sub(r"\[(?:도서|문구|교구|무료배송)\]", " ", nm_only)
+            nm_only = re.sub(r"\s+", " ", nm_only).strip(" -,:;·•")
+            # 한글이 2글자 이상 포함된 가장 위/긴 줄을 품명으로 채택
+            if len(re.findall(r"[가-힣A-Za-z]", nm_only)) >= 2 and not re.search(r"할인|소득공제|적립|포인트", raw_t):
+                name_cands.append(nm_only)
+
+        # 3) 수학적 검증: unit_price * qty == amt_val 우선 매칭!
+        qty = qty_cands[0] if qty_cands else 1
+        unit_price = 0
+        matched = False
+        for q in (qty_cands or [1]):
+            for up in unit_price_cands:
+                if q * up == amt_val:
+                    qty, unit_price = q, up
+                    matched = True
+                    break
+            if matched:
+                break
+        if not matched:
+            # 수량 숫자를 OCR이 놓쳤더라도 단가(예: 9,900원)로 총액(108,900원)이 나누어떨어지면 역산!
+            for up in reversed(unit_price_cands):
+                if 100 <= up <= amt_val and amt_val % up == 0 and 1 <= (amt_val // up) <= 500:
+                    unit_price = up
+                    qty = amt_val // up
+                    matched = True
+                    break
+        if not matched:
+            if qty > 1 and amt_val % qty == 0 and (amt_val // qty) >= 100:
+                unit_price = amt_val // qty
+            elif unit_price_cands:
+                unit_price = unit_price_cands[-1]
+            else:
+                unit_price = amt_val
+
+        item_name = name_cands[0] if name_cands else ""
+        if item_name:
+            items.append(normalize_item({
+                "name": item_name,
+                "spec": "",
+                "unit": unit,
+                "qty": qty,
+                "unit_price": unit_price,
+                "amount": amt_val,
+            }))
+
+    return items if items else None
 
 
 def parse_items_from_ocr_text(ocr_text):
     """오프라인 OCR 텍스트에서 한국 쇼핑몰/견적서 품목·수량·가격·배송비를 추출합니다."""
-    lines = [re.sub(r"\s+", " ", ln).strip() for ln in (ocr_text or "").splitlines() if ln.strip()]
-    full_low = (ocr_text or "").lower()
+    ocr_text = _fix_ocr_price_typos(ocr_text or "")
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in ocr_text.splitlines() if ln.strip()]
+    full_low = ocr_text.lower()
 
     vendor = ""
     for v_name, kws in _KNOWN_VENDORS:
@@ -403,10 +644,11 @@ def parse_items_from_ocr_text(ocr_text):
         if ("품명" in compact or "상품명" in compact) and ("수량" in compact or "단가" in compact or "금액" in compact):
             continue
 
-        # 가격 추출 (콤마 포함 숫자 또는 '원' 붙은 숫자)
-        prices = [ _safe_int(m.group(1)) for m in won_re.finditer(ln) ]
+        # 가격 추출 (포인트/적립금 P 550원 제외 + 콤마 포함 숫자 또는 '원' 붙은 숫자)
+        ln_clean = _strip_cart_noise(ln)
+        prices = [ _safe_int(m.group(1)) for m in won_re.finditer(ln_clean) ]
         if not prices:
-            prices = [ _safe_int(m.group(1)) for m in price_re.finditer(ln) ]
+            prices = [ _safe_int(m.group(1)) for m in price_re.finditer(ln_clean) ]
         prices = [p for p in prices if 100 <= p <= 100_000_000]
 
         # 수량 & 단위 추출
@@ -506,21 +748,33 @@ def parse_items_from_ocr_text(ocr_text):
 
 
 def extract_items_from_image(pil_img, data_dir=None):
-    """스크린샷(PIL.Image)에서 물품 목록을 자동 추출합니다 (AI 비전 우선 → 오프라인 OCR 폴백)."""
+    """스크린샷(PIL.Image)에서 물품 목록을 자동 추출합니다 (AI 비전 우선 → 업스케일 좌표 OCR 폴백)."""
+    ai_note = ""
     ai_cfg = _load_ai_config(data_dir)
     if (ai_cfg.get("aiApiKey") or "").strip():
         try:
             res = _extract_with_ai_vision(pil_img, ai_cfg)
             if res and res.get("items"):
                 return res
+        except urllib.error.HTTPError as he:
+            if he.code == 402:
+                ai_note = "AI 크레딧 소진(402) → 오프라인 OCR"
+            elif he.code in (401, 403):
+                ai_note = "AI 키 인증오류 → 오프라인 OCR"
+            else:
+                ai_note = f"AI 오류({he.code}) → 오프라인 OCR"
         except Exception:
-            pass
+            ai_note = "AI 연결실패 → 오프라인 OCR"
 
-    if doc_toolkit and hasattr(doc_toolkit, "run_windows_ocr_pil"):
-        txt = doc_toolkit.run_windows_ocr_pil(pil_img)
-        return parse_items_from_ocr_text(txt)
-
-    raise RuntimeError("OCR 엔진을 사용할 수 없습니다.")
+    txt, boxes = _run_upscaled_ocr_with_boxes(pil_img)
+    base_res = parse_items_from_ocr_text(txt)
+    box_items = _parse_cart_table_from_boxes(boxes, pil_img.width, pil_img.height)
+    if box_items:
+        base_res["items"] = box_items
+        base_res["engine"] = ai_note or "Windows 정밀 표 OCR"
+    elif ai_note:
+        base_res["engine"] = ai_note
+    return base_res
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1144,8 +1398,8 @@ class PurchaseReqForm:
         chk_vat.CheckedChanged += self._keep(lambda s, e: self._update_preview())
         self.chk_vat = chk_vat
 
-        b_copy_doc = mk_btn("📋 품의서 복사 (K-에듀파인)", (13, 148, 136), (255, 255, 255), 178, 34)
-        b_copy_doc.Location = SD.Point(92, 6)
+        b_copy_doc = mk_btn("📋 품의서 복사 (K-에듀파인)", (13, 148, 136), (255, 255, 255), 170, 34)
+        b_copy_doc.Location = SD.Point(86, 6)
 
         def on_copy_doc(s, e):
             txt = self.tb_preview.Text
@@ -1155,8 +1409,8 @@ class PurchaseReqForm:
 
         b_copy_doc.Click += self._keep(on_copy_doc)
 
-        b_copy_tsv = mk_btn("📊 표 복사", (2, 132, 199), (255, 255, 255), 76, 34)
-        b_copy_tsv.Location = SD.Point(274, 6)
+        b_copy_tsv = mk_btn("📊 표 복사", (2, 132, 199), (255, 255, 255), 74, 34)
+        b_copy_tsv.Location = SD.Point(260, 6)
 
         def on_copy_tsv(s, e):
             tsv = build_tsv_table(self._collect_items_from_grid(), self.tb_shipping.Text)
@@ -1165,8 +1419,8 @@ class PurchaseReqForm:
 
         b_copy_tsv.Click += self._keep(on_copy_tsv)
 
-        b_csv = mk_btn("💾 엑셀저장", (71, 85, 105), (255, 255, 255), 74, 34)
-        b_csv.Location = SD.Point(354, 6)
+        b_csv = mk_btn("💾 엑셀저장", (71, 85, 105), (255, 255, 255), 88, 34)
+        b_csv.Location = SD.Point(338, 6)
 
         def on_save_csv(s, e):
             sfd = WF.SaveFileDialog()
