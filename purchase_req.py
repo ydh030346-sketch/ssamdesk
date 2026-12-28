@@ -1,0 +1,1253 @@
+# -*- coding: utf-8 -*-
+r"""
+쌤 데스크 — 스샷 기반 K-에듀파인 품의서 자동 생성기 (purchase_req.py)
+- 쇼핑몰 장바구니(아이스크림몰 · 쿠팡 · 학교장터 S2B · 네이버쇼핑 등)나 견적서 스크린샷을
+  붙여넣기(Ctrl+V) · 드래그앤드롭 · 화면 캡처로 넣으면
+  물품명 · 규격 · 수량 · 단가 · 금액 · 배송비를 자동 추출해
+  K-에듀파인 표준 품의서 본문 + 엑셀/한글용 품목표를 즉시 생성합니다.
+- 1순위: Gemini / OpenAI 비전 API (노션 교무수첩에 API 키가 설정된 경우 초정밀 인식)
+- 2순위: Windows 내장 한국어 OCR(무료·오프라인) + 한국 쇼핑몰/견적서 스마트 파서
+"""
+
+import base64
+import csv
+import datetime
+import io
+import json
+import os
+import re
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+try:
+    from PIL import Image, ImageGrab
+except Exception:
+    Image = None
+    ImageGrab = None
+
+try:
+    import doc_toolkit
+except Exception:
+    doc_toolkit = None
+
+import ctypes
+
+dwmapi = ctypes.windll.dwmapi
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_ROUND = 2
+
+
+def _apply_rounded(hwnd):
+    try:
+        pref = ctypes.c_int(DWMWCP_ROUND)
+        dwmapi.DwmSetWindowAttribute(
+            int(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
+            ctypes.byref(pref), ctypes.sizeof(pref),
+        )
+    except Exception:
+        pass
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 1. 한글 금액 표기 & K-에듀파인 품의서 생성기
+# ═══════════════════════════════════════════════════════════════════════════════
+def number_to_korean_won(n):
+    """정수 금액을 공문서 한글 금액 표기로 변환합니다. 예: 125000 -> '일십이만오천'"""
+    try:
+        n = int(round(float(n)))
+    except Exception:
+        return "영"
+    if n <= 0:
+        return "영"
+
+    digits = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
+    small_units = ["", "십", "백", "천"]
+    big_units = ["", "만", "억", "조"]
+
+    parts = []
+    big_idx = 0
+    while n > 0 and big_idx < len(big_units):
+        chunk = n % 10000
+        if chunk > 0:
+            c_str = ""
+            for s_idx in range(4):
+                d = chunk % 10
+                if d > 0:
+                    c_str = digits[d] + small_units[s_idx] + c_str
+                chunk //= 10
+            parts.append(c_str + big_units[big_idx])
+        n //= 10000
+        big_idx += 1
+    return "".join(reversed(parts))
+
+
+def format_korean_budget(total):
+    total = max(0, int(round(float(total or 0))))
+    return f"금{total:,}원(금{number_to_korean_won(total)}원)"
+
+
+def _safe_int(val, default=0):
+    if isinstance(val, (int, float)):
+        return int(round(val))
+    s = re.sub(r"[^0-9\-]", "", str(val or ""))
+    if not s or s == "-":
+        return default
+    try:
+        return int(s)
+    except Exception:
+        return default
+
+
+def normalize_item(raw):
+    """품목 딕셔너리의 수량/단가/금액을 정합성 있게 정리합니다."""
+    name = str(raw.get("name") or "").strip()
+    spec = str(raw.get("spec") or "").strip()
+    unit = str(raw.get("unit") or "개").strip() or "개"
+    qty = max(1, _safe_int(raw.get("qty"), 1))
+    unit_price = max(0, _safe_int(raw.get("unit_price"), 0))
+    amount = max(0, _safe_int(raw.get("amount"), 0))
+
+    if unit_price > 0 and amount == 0:
+        amount = qty * unit_price
+    elif amount > 0 and unit_price == 0:
+        unit_price = amount // qty if qty > 0 else amount
+    elif unit_price > 0 and amount > 0 and qty * unit_price != amount:
+        # 쇼핑몰 장바구니에서 총액이 먼저 찍힌 경우 수량×단가 우선 보정
+        if amount % qty == 0 and abs(amount // qty - unit_price) > 0:
+            pass
+        amount = qty * unit_price
+
+    return {
+        "name": name,
+        "spec": spec,
+        "unit": unit,
+        "qty": qty,
+        "unit_price": unit_price,
+        "amount": amount,
+    }
+
+
+def build_poomui_text(items, shipping=0, related="", purpose="", budget_subject="", vendor="", delivery="", vat_included=True):
+    """K-에듀파인 표준 품의서 본문을 생성합니다."""
+    clean_items = [normalize_item(it) for it in (items or []) if str(it.get("name") or "").strip()]
+    shipping = max(0, _safe_int(shipping, 0))
+    sub_total = sum(it["amount"] for it in clean_items)
+    grand_total = sub_total + shipping
+
+    lines = []
+    idx = 1
+    if (related or "").strip():
+        lines.append(f"{idx}. 관련: {related.strip()}")
+        idx += 1
+
+    purp = (purpose or "교육활동 및 학급운영 물품 구입").strip()
+    lines.append(f"{idx}. {purp}에 필요한 물품을 다음과 같이 구입하고자 품의합니다.")
+    lines.append(f"  가. 구입 목적: {purp}")
+    lines.append(f"  나. 소요 예산: {format_korean_budget(grand_total)}")
+    if (budget_subject or "").strip():
+        lines.append(f"  다. 예산 과목: {budget_subject.strip()}")
+        next_ga = "라"
+        next_ma = "마"
+    else:
+        next_ga = "다"
+        next_ma = "라"
+
+    lines.append(f"  {next_ga}. 구입 내역")
+    if clean_items:
+        for i, it in enumerate(clean_items, 1):
+            spec_txt = f"({it['spec']})" if it["spec"] else ""
+            lines.append(
+                f"     {i}) {it['name']}{spec_txt}: "
+                f"{it['qty']:,}{it['unit']} × {it['unit_price']:,}원 = {it['amount']:,}원"
+            )
+    else:
+        lines.append("     1) (품목을 추가하거나 스샷을 붙여넣어 주세요)")
+
+    if shipping > 0:
+        lines.append(f"     ※ 배송비: {shipping:,}원")
+    vat_txt = " (부가세 포함)" if vat_included else ""
+    lines.append(f"     ※ 합계: {grand_total:,}원{vat_txt}")
+
+    v_parts = []
+    if (vendor or "").strip():
+        v_parts.append(vendor.strip())
+    if (delivery or "").strip():
+        v_parts.append(f"납품장소: {delivery.strip()}")
+    if v_parts:
+        lines.append(f"  {next_ma}. 구입처: {' / '.join(v_parts)}")
+
+    lines.append("")
+    lines.append("붙임  물품 구입 내역서(견적서) 1부.  끝.")
+    return "\n".join(lines)
+
+
+def build_tsv_table(items, shipping=0):
+    """엑셀 · 한글 표 · K-에듀파인 붙여넣기용 탭 구분(TSV) 표를 생성합니다."""
+    clean_items = [normalize_item(it) for it in (items or []) if str(it.get("name") or "").strip()]
+    shipping = max(0, _safe_int(shipping, 0))
+    rows = ["연번\t품명\t규격\t단위\t수량\t단가\t금액"]
+    for i, it in enumerate(clean_items, 1):
+        rows.append(
+            f"{i}\t{it['name']}\t{it['spec']}\t{it['unit']}\t{it['qty']}\t{it['unit_price']}\t{it['amount']}"
+        )
+    if shipping > 0:
+        rows.append(f"\t배송비\t\t식\t1\t{shipping}\t{shipping}")
+    total = sum(it["amount"] for it in clean_items) + shipping
+    rows.append(f"\t합계\t\t\t\t\t{total}")
+    return "\n".join(rows)
+
+
+def save_csv_utf8_bom(path, items, shipping=0):
+    """엑셀에서 한글이 깨지지 않도록 UTF-8 BOM CSV로 저장합니다."""
+    clean_items = [normalize_item(it) for it in (items or []) if str(it.get("name") or "").strip()]
+    shipping = max(0, _safe_int(shipping, 0))
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["연번", "품명", "규격", "단위", "수량", "단가(원)", "금액(원)"])
+        for i, it in enumerate(clean_items, 1):
+            w.writerow([i, it["name"], it["spec"], it["unit"], it["qty"], it["unit_price"], it["amount"]])
+        if shipping > 0:
+            w.writerow(["", "배송비", "", "식", 1, shipping, shipping])
+        total = sum(it["amount"] for it in clean_items) + shipping
+        w.writerow(["", "합계", "", "", "", "", total])
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 2. 스샷 분석 엔진 (1순위: AI Vision / 2순위: 오프라인 Windows OCR 스마트 파서)
+# ═══════════════════════════════════════════════════════════════════════════════
+def _load_ai_config(data_dir):
+    if not data_dir:
+        return {}
+    cfg_path = os.path.join(data_dir, "quick_note_data", "config.json")
+    if not os.path.exists(cfg_path):
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _extract_with_ai_vision(pil_img, ai_cfg):
+    """Gemini / OpenAI 비전 API로 쇼핑몰·견적서 스샷에서 물품 목록을 JSON으로 추출합니다."""
+    provider = (ai_cfg.get("aiProvider") or "gemini").lower()
+    api_key = (ai_cfg.get("aiApiKey") or "").strip()
+    model = (ai_cfg.get("aiModel") or "gemini-2.5-flash").strip()
+    if not api_key:
+        return None
+
+    # 이미지 크기 최적화 (최대 1600px PNG)
+    img = pil_img.convert("RGB")
+    if max(img.size) > 1600:
+        img.thumbnail((1600, 1600), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    prompt = (
+        "너는 한국 초·중·고 교사의 K-에듀파인 물품 구입 품의서 작성을 돕는 도우미다.\n"
+        "첨부된 쇼핑몰 장바구니/주문서/견적서 스크린샷에서 구입할 물품 목록을 정확히 추출해 순수 JSON만 반환하라.\n"
+        "규칙:\n"
+        "- 합계/총액/할인/적립금/쿠폰 행은 items에 넣지 마라.\n"
+        "- 배송비가 별도로 표시되어 있으면 shipping(정수, 원)에 넣고, 무료배송이면 0.\n"
+        "- 각 item은 name(품명), spec(옵션/규격, 없으면 빈 문자열), unit(개/권/세트/팩/박스 등, 기본 '개'), "
+        "qty(수량 정수), unit_price(개당 단가 정수), amount(해당 품목 합계 정수)로 구성하라.\n"
+        "- 단가만 보이거나 총액만 보이면 qty를 고려해 unit_price와 amount를 정확히 계산하라.\n"
+        "- vendor에는 이미지에서 보이는 쇼핑몰/업체명(예: 아이스크림몰, 쿠팡, 학교장터 등, 없으면 빈 문자열).\n"
+        '응답 JSON 형식: {"vendor": "", "shipping": 0, "items": [{"name": "", "spec": "", "unit": "개", "qty": 1, "unit_price": 0, "amount": 0}]}'
+    )
+
+    raw_text = ""
+    if provider == "openai":
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=json.dumps({
+                "model": model if "gpt" in model else "gpt-4o-mini",
+                "response_format": {"type": "json_object"},
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                    ],
+                }],
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            res = json.loads(r.read().decode("utf-8"))
+        raw_text = res["choices"][0]["message"]["content"]
+    else:
+        for cand in [model, "gemini-2.5-flash", "gemini-flash-latest"]:
+            if not cand:
+                continue
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(cand)}:generateContent?key={urllib.parse.quote(api_key)}"
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"text": prompt},
+                        {"inlineData": {"mimeType": "image/png", "data": b64}},
+                    ]
+                }],
+                "generationConfig": {"responseMimeType": "application/json"},
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    res = json.loads(r.read().decode("utf-8"))
+                raw_text = res["candidates"][0]["content"]["parts"][0]["text"]
+                break
+            except Exception:
+                continue
+
+    if not raw_text:
+        return None
+    m = re.search(r"\{.*\}", raw_text, re.DOTALL)
+    if not m:
+        return None
+    data = json.loads(m.group(0))
+    items = [normalize_item(it) for it in (data.get("items") or []) if str(it.get("name") or "").strip()]
+    if not items:
+        return None
+    return {
+        "engine": f"AI 비전 ({provider.upper()})",
+        "vendor": str(data.get("vendor") or "").strip(),
+        "shipping": max(0, _safe_int(data.get("shipping"), 0)),
+        "items": items,
+        "raw_text": "",
+    }
+
+
+_KNOWN_VENDORS = [
+    ("아이스크림몰", ("아이스크림몰", "i-scream", "iscream")),
+    ("쿠팡", ("쿠팡", "coupang", "로켓배송")),
+    ("학교장터(S2B)", ("학교장터", "s2b")),
+    ("네이버쇼핑", ("네이버", "스마트스토어", "naver")),
+    ("G마켓", ("g마켓", "지마켓", "gmarket")),
+    ("11번가", ("11번가",)),
+    ("교보문고", ("교보문고",)),
+    ("예스24", ("예스24", "yes24")),
+    ("알라딘", ("알라딘",)),
+    ("알파문구", ("알파문구", "알파몰")),
+    ("모닝글로리", ("모닝글로리",)),
+    ("다이소", ("다이소",)),
+]
+
+_SKIP_LINE_WORDS = (
+    "합계", "총액", "총 상품", "총상품", "총 결제", "총결제", "결제예정", "결제금액",
+    "주문금액", "할인금액", "즉시할인", "쿠폰", "적립", "포인트", "장바구니", "주문하기",
+    "선택삭제", "전체선택", "품절", "배송예정", "도착예정", "무료배송", "상품정보",
+    "상품명", "단가", "수량", "금액", "비고", "연번", "규격", "단위", "부가세",
+)
+
+
+def parse_items_from_ocr_text(ocr_text):
+    """오프라인 OCR 텍스트에서 한국 쇼핑몰/견적서 품목·수량·가격·배송비를 추출합니다."""
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in (ocr_text or "").splitlines() if ln.strip()]
+    full_low = (ocr_text or "").lower()
+
+    vendor = ""
+    for v_name, kws in _KNOWN_VENDORS:
+        if any(kw in full_low for kw in kws):
+            vendor = v_name
+            break
+
+    shipping = 0
+    for ln in lines:
+        if "배송비" in ln:
+            if "무료" in ln:
+                shipping = 0
+            else:
+                pm = re.search(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,5})\s*원?", ln)
+                if pm:
+                    shipping = _safe_int(pm.group(1), 0)
+
+    items = []
+    pending_name = ""
+    pending_spec = ""
+
+    price_re = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+)\s*원?")
+    won_re = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,7})\s*원")
+    qty_unit_re = re.compile(r"(?:수량\s*[:：]?\s*)?([1-9][0-9]{0,3})\s*(개|권|세트|팩|박스|통|병|장|매|봉|갑|자루|ea|EA|set|SET|식)")
+    x_qty_re = re.compile(r"[xX×*]\s*([1-9][0-9]{0,3})")
+
+    def _is_skip(s):
+        compact = re.sub(r"\s+", "", s)
+        if len(compact) <= 1:
+            return True
+        if "배송비" in compact:
+            return True
+        for w in _SKIP_LINE_WORDS:
+            if compact == w or (len(compact) <= len(w) + 6 and w in compact):
+                return True
+        if re.fullmatch(r"[0-9,.\s원₩\-+%]+", s):
+            return False
+        return False
+
+    for ln in lines:
+        compact = re.sub(r"\s+", "", ln)
+        if "배송비" in compact:
+            continue
+        if any(w in compact for w in ("합계", "총결제", "총상품", "결제예정", "주문금액", "할인금액", "적립금", "포인트", "선택삭제", "전체선택", "주문하기")):
+            pending_name = ""
+            continue
+        # 헤더 행 스킵
+        if ("품명" in compact or "상품명" in compact) and ("수량" in compact or "단가" in compact or "금액" in compact):
+            continue
+
+        # 가격 추출 (콤마 포함 숫자 또는 '원' 붙은 숫자)
+        prices = [ _safe_int(m.group(1)) for m in won_re.finditer(ln) ]
+        if not prices:
+            prices = [ _safe_int(m.group(1)) for m in price_re.finditer(ln) ]
+        prices = [p for p in prices if 100 <= p <= 100_000_000]
+
+        # 수량 & 단위 추출
+        qty = 1
+        unit = "개"
+        qm = qty_unit_re.search(ln)
+        if qm:
+            qty = max(1, _safe_int(qm.group(1), 1))
+            unit = qm.group(2)
+        else:
+            xm = x_qty_re.search(ln)
+            if xm:
+                qty = max(1, _safe_int(xm.group(1), 1))
+
+        # 가격 앞에 단독 숫자(표 형태의 수량 열: "색종이  10  1,500  15,000") 처리
+        if prices and not qm and not x_qty_re.search(ln):
+            # 숫자 토큰이 3개 이상(수량, 단가, 금액)인 표 행 검사
+            num_toks = re.findall(r"(?<![가-힣A-Za-z0-9])([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?![가-힣A-Za-z0-9])", ln)
+            int_toks = [_safe_int(t) for t in num_toks]
+            if len(int_toks) >= 3:
+                # 뒤에서 3개(qty, unit_price, amount)가 곱셈 일치하는지 확인
+                a, b, c = int_toks[-3], int_toks[-2], int_toks[-1]
+                if 1 <= a <= 999 and b >= 100 and a * b == c:
+                    qty = a
+                    prices = [b, c]
+                elif 1 <= b <= 999 and a >= 100 and a * b == c:
+                    qty = b
+                    prices = [a, c]
+
+        # 같은 줄에 텍스트(품명)와 가격이 함께 있는 경우
+        name_part = ln
+        # 연번 제거 ("1.", "1)", "1 ")
+        name_part = re.sub(r"^\s*\d{1,2}\s*[.)]?\s+", "", name_part)
+        # 가격/수량 부분 제거해서 순수 품명 추출
+        name_part = won_re.sub(" ", name_part)
+        name_part = price_re.sub(" ", name_part)
+        name_part = qty_unit_re.sub(" ", name_part)
+        name_part = x_qty_re.sub(" ", name_part)
+        name_part = re.sub(r"\b\d+\b", " ", name_part)
+        name_part = re.sub(r"[|·•/\\]+", " ", name_part)
+        name_part = re.sub(r"\s+", " ", name_part).strip(" -,:;[]()")
+
+        if prices:
+            if len(prices) >= 2:
+                # 단가와 금액이 둘 다 있는 경우
+                p1, p2 = prices[-2], prices[-1]
+                if qty > 1 and p1 * qty == p2:
+                    u_price, amt = p1, p2
+                elif qty > 1 and p2 * qty == p1:
+                    u_price, amt = p2, p1
+                elif p2 >= p1 and p1 > 0 and p2 % p1 == 0 and (p2 // p1) <= 500:
+                    qty = p2 // p1
+                    u_price, amt = p1, p2
+                else:
+                    u_price, amt = p1, p2
+            else:
+                p_only = prices[-1]
+                if qty > 1:
+                    # 장바구니에서 수량 3개 + 총액 15,000원 패턴 추정
+                    if p_only % qty == 0 and (p_only // qty) >= 100:
+                        u_price = p_only // qty
+                        amt = p_only
+                    else:
+                        u_price = p_only
+                        amt = p_only * qty
+                else:
+                    u_price = p_only
+                    amt = p_only
+
+            item_name = name_part if len(name_part) >= 2 else pending_name
+            if item_name and len(item_name) >= 2:
+                items.append(normalize_item({
+                    "name": item_name,
+                    "spec": pending_spec,
+                    "unit": unit,
+                    "qty": qty,
+                    "unit_price": u_price,
+                    "amount": amt,
+                }))
+                pending_name = ""
+                pending_spec = ""
+        else:
+            # 가격이 없는 줄: 다음 줄 가격의 품명 후보로 기억
+            if not _is_skip(ln) and len(ln) >= 2:
+                if ln.startswith(("옵션", "규격", "색상", "사이즈")):
+                    pending_spec = re.sub(r"^(옵션|규격|색상|사이즈)\s*[:：]?\s*", "", ln).strip()
+                elif not pending_name or len(ln) >= len(pending_name):
+                    pending_name = re.sub(r"^\s*\d{1,2}\s*[.)]\s+", "", ln).strip()
+
+    return {
+        "engine": "Windows 오프라인 OCR",
+        "vendor": vendor,
+        "shipping": shipping,
+        "items": items,
+        "raw_text": ocr_text or "",
+    }
+
+
+def extract_items_from_image(pil_img, data_dir=None):
+    """스크린샷(PIL.Image)에서 물품 목록을 자동 추출합니다 (AI 비전 우선 → 오프라인 OCR 폴백)."""
+    ai_cfg = _load_ai_config(data_dir)
+    if (ai_cfg.get("aiApiKey") or "").strip():
+        try:
+            res = _extract_with_ai_vision(pil_img, ai_cfg)
+            if res and res.get("items"):
+                return res
+        except Exception:
+            pass
+
+    if doc_toolkit and hasattr(doc_toolkit, "run_windows_ocr_pil"):
+        txt = doc_toolkit.run_windows_ocr_pil(pil_img)
+        return parse_items_from_ocr_text(txt)
+
+    raise RuntimeError("OCR 엔진을 사용할 수 없습니다.")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 3. WinForms UI (PurchaseReqForm & PurchaseReqManager)
+# ═══════════════════════════════════════════════════════════════════════════════
+class PurchaseReqForm:
+    """스샷 기반 K-에듀파인 품의서 자동 생성 창."""
+
+    def __init__(self, manager):
+        self.mgr = manager
+        self.form = None
+        self._refs = []
+        self._topmost = True
+        self._updating_grid = False
+        self._last_pil = None
+
+        self.pic_thumb = None
+        self.lbl_drop_hint = None
+        self.lbl_engine = None
+        self.dgv = None
+        self.tb_shipping = None
+        self.lbl_total = None
+        self.tb_related = None
+        self.tb_purpose = None
+        self.tb_budget = None
+        self.tb_vendor = None
+        self.tb_delivery = None
+        self.chk_vat = None
+        self.tb_preview = None
+        self.lbl_status = None
+
+    def _keep(self, fn):
+        self._refs.append(fn)
+        return fn
+
+    def is_visible(self):
+        return bool(self.form is not None and not self.form.IsDisposed and self.form.Visible)
+
+    def show(self):
+        if self.form is None or self.form.IsDisposed:
+            self._build()
+        if not self.form.Visible:
+            self.form.Show()
+        self.form.Activate()
+        self.form.BringToFront()
+
+    def hide(self):
+        if self.form is not None and not self.form.IsDisposed and self.form.Visible:
+            self.form.Hide()
+
+    def _default_school_context(self):
+        year = datetime.date.today().year
+        school = ""
+        grade = ""
+        cls_nm = ""
+        try:
+            app = self.mgr.app
+            if app and getattr(app, "cfg", None):
+                school = (app.cfg.get("widgets", {}).get("meal", {}).get("school_name") or "").strip()
+            if app and getattr(app, "classroom_tools", None):
+                tt = app.classroom_tools.data.get("timetable", {})
+                if tt.get("grade"):
+                    grade = str(tt["grade"])
+                if tt.get("class_nm"):
+                    cls_nm = str(tt["class_nm"])
+        except Exception:
+            pass
+        cls_txt = f"{grade}학년 {cls_nm}반" if (grade and cls_nm) else "우리 반"
+        school_txt = f"{school} " if school else ""
+        return {
+            "year": year,
+            "related": f"{year}학년도 {school_txt}학급운영비 집행 계획",
+            "purpose": f"{cls_txt} 학급운영 및 교육활동 물품 구입",
+            "budget": "학급운영비(교구·교재구입비)",
+            "delivery": f"{cls_txt} 교실",
+        }
+
+    def set_status(self, text, is_error=False):
+        if self.form is None or self.form.IsDisposed or self.lbl_status is None:
+            return
+        import System.Drawing as SD
+        from System import Action
+
+        def _apply():
+            if self.form is None or self.form.IsDisposed:
+                return
+            self.lbl_status.Text = text
+            self.lbl_status.ForeColor = SD.Color.FromArgb(220, 38, 38) if is_error else SD.Color.FromArgb(15, 118, 110)
+
+        if self.form.InvokeRequired:
+            self.form.BeginInvoke(Action(_apply))
+        else:
+            _apply()
+
+    def _collect_items_from_grid(self):
+        items = []
+        if self.dgv is None or self.dgv.IsDisposed:
+            return items
+        for row in self.dgv.Rows:
+            if row.IsNewRow:
+                continue
+            name = str(row.Cells[0].Value or "").strip()
+            if not name:
+                continue
+            spec = str(row.Cells[1].Value or "").strip()
+            unit = str(row.Cells[2].Value or "개").strip() or "개"
+            qty = max(1, _safe_int(row.Cells[3].Value, 1))
+            up = max(0, _safe_int(row.Cells[4].Value, 0))
+            amt = max(0, _safe_int(row.Cells[5].Value, qty * up))
+            items.append({
+                "name": name,
+                "spec": spec,
+                "unit": unit,
+                "qty": qty,
+                "unit_price": up,
+                "amount": amt,
+            })
+        return items
+
+    def _update_preview(self):
+        if self.tb_preview is None or self.tb_preview.IsDisposed:
+            return
+        items = self._collect_items_from_grid()
+        ship = max(0, _safe_int(self.tb_shipping.Text if self.tb_shipping else "0", 0))
+        total = sum(it["amount"] for it in items) + ship
+        self.lbl_total.Text = f"합계: {format_korean_budget(total)}"
+        txt = build_poomui_text(
+            items,
+            shipping=ship,
+            related=self.tb_related.Text,
+            purpose=self.tb_purpose.Text,
+            budget_subject=self.tb_budget.Text,
+            vendor=self.tb_vendor.Text,
+            delivery=self.tb_delivery.Text,
+            vat_included=bool(self.chk_vat.Checked),
+        )
+        self.tb_preview.Text = txt
+
+    def _populate_items(self, items, shipping=None, vendor=None, engine_label=None):
+        self._updating_grid = True
+        try:
+            self.dgv.Rows.Clear()
+            for it in items:
+                n = normalize_item(it)
+                self.dgv.Rows.Add(
+                    n["name"], n["spec"], n["unit"],
+                    str(n["qty"]), f"{n['unit_price']:,}", f"{n['amount']:,}",
+                )
+            if shipping is not None:
+                self.tb_shipping.Text = str(max(0, _safe_int(shipping, 0)))
+            if vendor:
+                self.tb_vendor.Text = vendor
+            if engine_label and self.lbl_engine:
+                self.lbl_engine.Text = f"인식 엔진: {engine_label}"
+        finally:
+            self._updating_grid = False
+        self._update_preview()
+
+    def _set_thumb_pil(self, pil_img):
+        import System.Drawing as SD
+        import System.IO as SysIO
+        self._last_pil = pil_img
+        thumb = pil_img.convert("RGB").copy()
+        thumb.thumbnail((420, 120), Image.LANCZOS)
+        buf = io.BytesIO()
+        thumb.save(buf, format="PNG")
+        ms = SysIO.MemoryStream(buf.getvalue())
+        try:
+            old = self.pic_thumb.Image
+            self.pic_thumb.Image = SD.Image.FromStream(ms)
+            if old is not None:
+                old.Dispose()
+            self.lbl_drop_hint.Visible = False
+        finally:
+            ms.Dispose()
+
+    def analyze_pil_image(self, pil_img):
+        """스샷(PIL.Image)을 백그라운드에서 분석해 표와 품의서를 자동 채웁니다."""
+        if pil_img is None:
+            return
+        self._set_thumb_pil(pil_img)
+        self.set_status("🔍 스샷에서 물품명 · 수량 · 가격을 분석하는 중...")
+
+        def worker():
+            try:
+                res = extract_items_from_image(pil_img, data_dir=self.mgr.data_dir)
+                items = res.get("items") or []
+                ship = res.get("shipping", 0)
+                vendor = res.get("vendor", "")
+                eng = res.get("engine", "")
+
+                def _done():
+                    if self.form is None or self.form.IsDisposed:
+                        return
+                    if items:
+                        self._populate_items(items, shipping=ship, vendor=vendor, engine_label=eng)
+                        self.set_status(f"✅ {len(items)}개 물품 자동 인식 완료! ({eng}) — 수정이 필요하면 표를 직접 클릭해 고치세요.")
+                    else:
+                        if self.lbl_engine:
+                            self.lbl_engine.Text = f"인식 엔진: {eng}"
+                        self.set_status("⚠️ 물품 가격을 자동 인식하지 못했습니다. 더 선명하게 캡처하거나 [+ 행 추가]로 입력해 주세요.", is_error=True)
+
+                from System import Action
+                if self.form and not self.form.IsDisposed:
+                    self.form.BeginInvoke(Action(_done))
+            except Exception as ex:
+                self.set_status(f"분석 오류: {ex}", is_error=True)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _paste_from_clipboard(self, s=None, e=None):
+        if ImageGrab is None:
+            self.set_status("클립보드 이미지 모듈을 불러올 수 없습니다.", is_error=True)
+            return
+        try:
+            clip = ImageGrab.grabclipboard()
+            if isinstance(clip, Image.Image):
+                self.analyze_pil_image(clip)
+                return
+            if isinstance(clip, list) and clip:
+                for p in clip:
+                    if os.path.isfile(p) and os.path.splitext(p)[1].lower() in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+                        self.analyze_pil_image(Image.open(p).copy())
+                        return
+            self.set_status("클립보드에 이미지가 없습니다. (Win+Shift+S 또는 스니페이스트로 캡처 후 Ctrl+V!)", is_error=True)
+        except Exception as ex:
+            self.set_status(f"클립보드 읽기 실패: {ex}", is_error=True)
+
+    def _capture_screen_region(self, s=None, e=None):
+        import System.Windows.Forms as WF
+        if doc_toolkit and hasattr(doc_toolkit, "ScreenSnipForm"):
+            was_vis = self.is_visible()
+            if was_vis:
+                self.form.Hide()
+                WF.Application.DoEvents()
+            import time
+            time.sleep(0.14)
+
+            def on_got(pil_img):
+                if was_vis and self.form and not self.form.IsDisposed:
+                    self.form.Show()
+                    self.form.Activate()
+                    self.form.BringToFront()
+                if pil_img is not None:
+                    self.analyze_pil_image(pil_img)
+
+            snip = doc_toolkit.ScreenSnipForm(on_got)
+            snip.Show()
+        else:
+            self.set_status("화면 캡처 후 Ctrl+V로 붙여넣어 주세요.")
+
+    def _browse_image(self, s=None, e=None):
+        import System.Windows.Forms as WF
+        ofd = WF.OpenFileDialog()
+        ofd.Title = "장바구니 / 견적서 스샷 이미지 선택"
+        ofd.Filter = "이미지 파일|*.png;*.jpg;*.jpeg;*.bmp;*.webp|모든 파일|*.*"
+        if ofd.ShowDialog(self.form) == WF.DialogResult.OK:
+            try:
+                self.analyze_pil_image(Image.open(ofd.FileName).copy())
+            except Exception as ex:
+                self.set_status(f"이미지 열기 실패: {ex}", is_error=True)
+        ofd.Dispose()
+
+    def _build(self):
+        import System.Drawing as SD
+        import System.Windows.Forms as WF
+
+        ctx = self._default_school_context()
+
+        f = WF.Form()
+        f.Text = "쌤 데스크 — 스샷 품의서 자동 생성기 (K-에듀파인)"
+        f.Size = SD.Size(960, 670)
+        f.MinimumSize = SD.Size(860, 600)
+        f.StartPosition = WF.FormStartPosition.CenterScreen
+        f.BackColor = SD.Color.FromArgb(248, 250, 252)
+        f.Font = SD.Font("맑은 고딕", 9.0)
+        f.TopMost = self._topmost
+        f.KeyPreview = True
+        f.AllowDrop = True
+        self.form = f
+
+        def on_closing(s, e):
+            e.Cancel = True
+            f.Hide()
+            if self.mgr.app and getattr(self.mgr.app, "dock", None):
+                self.mgr.app.dock.redraw_ui()
+
+        f.FormClosing += self._keep(on_closing)
+        f.Shown += self._keep(lambda s, e: _apply_rounded(f.Handle))
+
+        def on_key_down(s, e):
+            if e.Control and e.KeyCode == WF.Keys.V:
+                # 텍스트 입력창에 포커스가 있고 클립보드에 텍스트만 있을 때는 일반 텍스트 붙여넣기 허용
+                if WF.Clipboard.ContainsImage():
+                    e.SuppressKeyPress = True
+                    self._paste_from_clipboard()
+
+        f.KeyDown += self._keep(on_key_down)
+
+        # ── 상단 헤더 ──
+        hdr = WF.Panel()
+        hdr.Dock = WF.DockStyle.Top
+        hdr.Height = 50
+        hdr.BackColor = SD.Color.FromArgb(13, 148, 136)
+        f.Controls.Add(hdr)
+
+        lbl_h = WF.Label()
+        lbl_h.Text = "🧾  스샷 → K-에듀파인 품의서 자동 생성기"
+        lbl_h.ForeColor = SD.Color.White
+        lbl_h.Font = SD.Font("맑은 고딕", 11.5, SD.FontStyle.Bold)
+        lbl_h.AutoSize = True
+        lbl_h.Location = SD.Point(16, 14)
+        hdr.Controls.Add(lbl_h)
+
+        lbl_eng = WF.Label()
+        lbl_eng.Text = "장바구니·견적서 스샷을 Ctrl+V 또는 끌어다 놓으세요!"
+        lbl_eng.ForeColor = SD.Color.FromArgb(204, 251, 241)
+        lbl_eng.Font = SD.Font("맑은 고딕", 8.5)
+        lbl_eng.AutoSize = True
+        lbl_eng.Location = SD.Point(360, 17)
+        self.lbl_engine = lbl_eng
+        hdr.Controls.Add(lbl_eng)
+
+        btn_pin = WF.Button()
+        btn_pin.Text = "📌 항상 위"
+        btn_pin.Size = SD.Size(84, 28)
+        btn_pin.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Right
+        btn_pin.Location = SD.Point(858, 11)
+        btn_pin.FlatStyle = WF.FlatStyle.Flat
+        btn_pin.FlatAppearance.BorderSize = 0
+        btn_pin.BackColor = SD.Color.FromArgb(15, 118, 110)
+        btn_pin.ForeColor = SD.Color.White
+        btn_pin.Font = SD.Font("맑은 고딕", 8.5, SD.FontStyle.Bold)
+        btn_pin.Cursor = WF.Cursors.Hand
+
+        def toggle_pin(s, e):
+            self._topmost = not self._topmost
+            f.TopMost = self._topmost
+            btn_pin.Text = "📌 항상 위" if self._topmost else "고정 해제"
+            btn_pin.BackColor = SD.Color.FromArgb(15, 118, 110) if self._topmost else SD.Color.FromArgb(45, 212, 191)
+
+        btn_pin.Click += self._keep(toggle_pin)
+        hdr.Controls.Add(btn_pin)
+
+        # ── 하단 상태바 ──
+        st = WF.Label()
+        st.Dock = WF.DockStyle.Bottom
+        st.Height = 28
+        st.Text = "준비됨 · 쇼핑몰 장바구니(아이스크림몰·쿠팡·S2B 등)를 캡처 후 Ctrl+V만 누르세요!"
+        st.Font = SD.Font("맑은 고딕", 8.5)
+        st.ForeColor = SD.Color.FromArgb(15, 118, 110)
+        st.TextAlign = SD.ContentAlignment.MiddleLeft
+        st.Padding = WF.Padding(14, 0, 14, 4)
+        st.BackColor = SD.Color.FromArgb(241, 245, 249)
+        self.lbl_status = st
+        f.Controls.Add(st)
+
+        # ── 메인 2단 분할 (좌: 스샷 + 물품표 / 우: 품의서 설정 + 실시간 미리보기) ──
+        split = WF.SplitContainer()
+        split.Dock = WF.DockStyle.Fill
+        split.SplitterDistance = 495
+        split.BackColor = SD.Color.FromArgb(226, 232, 240)
+        split.SplitterWidth = 4
+        f.Controls.Add(split)
+        split.BringToFront()
+
+        def mk_btn(text, bg_rgb, fg_rgb, w, h=30):
+            b = WF.Button()
+            b.Text = text
+            b.Size = SD.Size(w, h)
+            b.FlatStyle = WF.FlatStyle.Flat
+            b.FlatAppearance.BorderSize = 0
+            b.BackColor = SD.Color.FromArgb(*bg_rgb)
+            b.ForeColor = SD.Color.FromArgb(*fg_rgb)
+            b.Font = SD.Font("맑은 고딕", 8.6, SD.FontStyle.Bold)
+            b.Cursor = WF.Cursors.Hand
+            return b
+
+        # ════ 좌측 패널: 스샷 입력 + 물품 표 ════
+        left = split.Panel1
+        left.BackColor = SD.Color.FromArgb(248, 250, 252)
+        left.Padding = WF.Padding(12, 10, 10, 10)
+
+        # 1) 스샷 버튼 툴바
+        tbar = WF.FlowLayoutPanel()
+        tbar.Dock = WF.DockStyle.Top
+        tbar.Height = 38
+        tbar.WrapContents = False
+
+        b_paste = mk_btn("📋 스샷 붙여넣기 (Ctrl+V)", (13, 148, 136), (255, 255, 255), 178)
+        b_paste.Click += self._keep(self._paste_from_clipboard)
+        b_cap = mk_btn("📸 화면 캡처", (37, 99, 235), (255, 255, 255), 104)
+        b_cap.Click += self._keep(self._capture_screen_region)
+        b_open = mk_btn("🖼️ 파일 열기", (71, 85, 105), (255, 255, 255), 98)
+        b_open.Click += self._keep(self._browse_image)
+        b_clr = mk_btn("초기화", (226, 232, 240), (51, 65, 85), 62)
+
+        def on_clear(s, e):
+            self._populate_items([], shipping=0, vendor="")
+            if self.pic_thumb.Image is not None:
+                self.pic_thumb.Image.Dispose()
+                self.pic_thumb.Image = None
+            self.lbl_drop_hint.Visible = True
+            self.set_status("초기화되었습니다.")
+
+        b_clr.Click += self._keep(on_clear)
+        for b in (b_paste, b_cap, b_open, b_clr):
+            tbar.Controls.Add(b)
+
+        # 2) 스샷 썸네일 & 드롭존
+        thumb_pnl = WF.Panel()
+        thumb_pnl.Dock = WF.DockStyle.Top
+        thumb_pnl.Height = 112
+        thumb_pnl.BackColor = SD.Color.White
+        thumb_pnl.BorderStyle = WF.BorderStyle.FixedSingle
+        thumb_pnl.Cursor = WF.Cursors.Hand
+
+        pic = WF.PictureBox()
+        pic.Dock = WF.DockStyle.Fill
+        pic.SizeMode = WF.PictureBoxSizeMode.Zoom
+        pic.BackColor = SD.Color.White
+        pic.Click += self._keep(self._browse_image)
+        self.pic_thumb = pic
+
+        lbl_dh = WF.Label()
+        lbl_dh.Text = "🖼️  여기에 장바구니·견적서 스샷을 끌어다 놓거나 Ctrl+V 하세요\n(아이스크림몰 · 쿠팡 · 학교장터 S2B · 네이버쇼핑 등 자동 인식)"
+        lbl_dh.Dock = WF.DockStyle.Fill
+        lbl_dh.TextAlign = SD.ContentAlignment.MiddleCenter
+        lbl_dh.ForeColor = SD.Color.FromArgb(100, 116, 139)
+        lbl_dh.Font = SD.Font("맑은 고딕", 8.8)
+        lbl_dh.BackColor = SD.Color.White
+        lbl_dh.Click += self._keep(self._browse_image)
+        self.lbl_drop_hint = lbl_dh
+
+        thumb_pnl.Controls.Add(lbl_dh)
+        thumb_pnl.Controls.Add(pic)
+
+        # 3) 품목 표 제어 바 (+행, -삭제, 배송비, 합계)
+        gbar = WF.Panel()
+        gbar.Dock = WF.DockStyle.Bottom
+        gbar.Height = 68
+        gbar.Padding = WF.Padding(0, 6, 0, 0)
+
+        b_add = mk_btn("+ 품목 추가", (16, 185, 129), (255, 255, 255), 88, 28)
+        b_add.Location = SD.Point(0, 6)
+
+        def on_add_row(s, e):
+            self._updating_grid = True
+            self.dgv.Rows.Add("새 물품", "", "개", "1", "0", "0")
+            self._updating_grid = False
+            self._update_preview()
+
+        b_add.Click += self._keep(on_add_row)
+
+        b_del = mk_btn("− 선택 삭제", (239, 68, 68), (255, 255, 255), 88, 28)
+        b_del.Location = SD.Point(94, 6)
+
+        def on_del_row(s, e):
+            for r in list(self.dgv.SelectedRows):
+                if not r.IsNewRow:
+                    self.dgv.Rows.Remove(r)
+            self._update_preview()
+
+        b_del.Click += self._keep(on_del_row)
+
+        lbl_sh = WF.Label()
+        lbl_sh.Text = "배송비(원):"
+        lbl_sh.AutoSize = True
+        lbl_sh.Location = SD.Point(200, 12)
+        lbl_sh.Font = SD.Font("맑은 고딕", 8.8, SD.FontStyle.Bold)
+
+        tb_sh = WF.TextBox()
+        tb_sh.Text = "0"
+        tb_sh.Size = SD.Size(80, 24)
+        tb_sh.Location = SD.Point(275, 9)
+        tb_sh.TextChanged += self._keep(lambda s, e: self._update_preview())
+        self.tb_shipping = tb_sh
+
+        lbl_tot = WF.Label()
+        lbl_tot.Text = "합계: 금0원(금영원)"
+        lbl_tot.Location = SD.Point(0, 40)
+        lbl_tot.Size = SD.Size(465, 24)
+        lbl_tot.Font = SD.Font("맑은 고딕", 10.0, SD.FontStyle.Bold)
+        lbl_tot.ForeColor = SD.Color.FromArgb(15, 118, 110)
+        self.lbl_total = lbl_tot
+
+        gbar.Controls.Add(b_add)
+        gbar.Controls.Add(b_del)
+        gbar.Controls.Add(lbl_sh)
+        gbar.Controls.Add(tb_sh)
+        gbar.Controls.Add(lbl_tot)
+
+        # 4) 편집 가능한 품목 DataGridView
+        dgv = WF.DataGridView()
+        dgv.Dock = WF.DockStyle.Fill
+        dgv.BackgroundColor = SD.Color.White
+        dgv.BorderStyle = WF.BorderStyle.FixedSingle
+        dgv.AllowUserToAddRows = False
+        dgv.RowHeadersVisible = False
+        dgv.SelectionMode = WF.DataGridViewSelectionMode.FullRowSelect
+        dgv.AutoSizeColumnsMode = WF.DataGridViewAutoSizeColumnsMode.Fill
+        dgv.ColumnHeadersHeight = 28
+        dgv.RowTemplate.Height = 26
+        dgv.Font = SD.Font("맑은 고딕", 8.8)
+
+        cols = [
+            ("품명", 160),
+            ("규격", 70),
+            ("단위", 44),
+            ("수량", 44),
+            ("단가", 72),
+            ("금액", 80),
+        ]
+        for cname, fill_w in cols:
+            idx_c = dgv.Columns.Add(cname, cname)
+            dgv.Columns[idx_c].FillWeight = fill_w
+
+        def on_cell_end_edit(s, e):
+            if self._updating_grid:
+                return
+            r_idx = e.RowIndex
+            if r_idx < 0 or r_idx >= dgv.Rows.Count:
+                return
+            self._updating_grid = True
+            try:
+                row = dgv.Rows[r_idx]
+                qty = max(1, _safe_int(row.Cells[3].Value, 1))
+                up = max(0, _safe_int(row.Cells[4].Value, 0))
+                if e.ColumnIndex == 5:
+                    amt = max(0, _safe_int(row.Cells[5].Value, 0))
+                    if qty > 0 and amt > 0:
+                        up = amt // qty
+                else:
+                    amt = qty * up
+                row.Cells[3].Value = str(qty)
+                row.Cells[4].Value = f"{up:,}"
+                row.Cells[5].Value = f"{amt:,}"
+            finally:
+                self._updating_grid = False
+            self._update_preview()
+
+        dgv.CellEndEdit += self._keep(on_cell_end_edit)
+        self.dgv = dgv
+
+        # 좌측 Dock 순서 (Fill -> Bottom -> Top 역순)
+        left.Controls.Add(dgv)
+        left.Controls.Add(gbar)
+        left.Controls.Add(thumb_pnl)
+        left.Controls.Add(tbar)
+
+        # ════ 우측 패널: 품의서 정보 + 실시간 미리보기 + 복사/저장 ════
+        right = split.Panel2
+        right.BackColor = SD.Color.FromArgb(248, 250, 252)
+        right.Padding = WF.Padding(10, 10, 12, 10)
+
+        # 1) 빠른 용도 프리셋
+        pbar = WF.FlowLayoutPanel()
+        pbar.Dock = WF.DockStyle.Top
+        pbar.Height = 34
+        pbar.WrapContents = False
+
+        presets = [
+            ("학급운영비", f"{ctx['year']}학년도 학급운영비 집행 계획", ctx["purpose"], "학급운영비(교구·교재구입비)"),
+            ("교과·실험", f"{ctx['year']}학년도 교과 교육과정 운영 계획", "교과 수업 및 실험·실습 준비물 구입", "기본적교육활동(교수학습활동지원)"),
+            ("행사·체험", f"{ctx['year']}학년도 학급·학교 행사 운영 계획", "교육활동 행사 및 체험학습 물품 구입", "창의적체험활동(행사·체험비)"),
+            ("도서 구입", f"{ctx['year']}학년도 학급문고 및 독서교육 계획", "학급 교육활동 및 독서교육 도서 구입", "도서구입비(학급문고)"),
+        ]
+        for label, rel, purp, bud in presets:
+            pb = mk_btn(label, (224, 242, 254), (3, 105, 161), 88, 26)
+
+            def _mk_preset(r_v, p_v, b_v):
+                def _fn(snd, ev):
+                    self.tb_related.Text = r_v
+                    self.tb_purpose.Text = p_v
+                    self.tb_budget.Text = b_v
+                    self._update_preview()
+                return _fn
+
+            pb.Click += self._keep(_mk_preset(rel, purp, bud))
+            pbar.Controls.Add(pb)
+
+        # 2) 기본 정보 입력 폼
+        form_pnl = WF.Panel()
+        form_pnl.Dock = WF.DockStyle.Top
+        form_pnl.Height = 160
+
+        def add_field(label_txt, y, default_val):
+            lb = WF.Label()
+            lb.Text = label_txt
+            lb.Location = SD.Point(0, y + 4)
+            lb.Size = SD.Size(72, 20)
+            lb.Font = SD.Font("맑은 고딕", 8.6, SD.FontStyle.Bold)
+            lb.ForeColor = SD.Color.FromArgb(51, 65, 85)
+            form_pnl.Controls.Add(lb)
+            tb = WF.TextBox()
+            tb.Text = default_val
+            tb.Location = SD.Point(74, y)
+            tb.Size = SD.Size(348, 24)
+            tb.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Left | WF.AnchorStyles.Right
+            tb.TextChanged += self._keep(lambda s, e: self._update_preview())
+            form_pnl.Controls.Add(tb)
+            return tb
+
+        self.tb_related = add_field("관련 근거", 2, ctx["related"])
+        self.tb_purpose = add_field("구입 목적", 32, ctx["purpose"])
+        self.tb_budget = add_field("예산 과목", 62, ctx["budget"])
+        self.tb_vendor = add_field("구입처", 92, "")
+        self.tb_delivery = add_field("납품 장소", 122, ctx["delivery"])
+
+        # 3) 하단 복사/저장 버튼 바
+        bbar = WF.Panel()
+        bbar.Dock = WF.DockStyle.Bottom
+        bbar.Height = 46
+        bbar.Padding = WF.Padding(0, 8, 0, 0)
+
+        chk_vat = WF.CheckBox()
+        chk_vat.Text = "부가세 포함"
+        chk_vat.Checked = True
+        chk_vat.AutoSize = True
+        chk_vat.Location = SD.Point(0, 12)
+        chk_vat.CheckedChanged += self._keep(lambda s, e: self._update_preview())
+        self.chk_vat = chk_vat
+
+        b_copy_doc = mk_btn("📋 품의서 복사 (K-에듀파인)", (13, 148, 136), (255, 255, 255), 178, 34)
+        b_copy_doc.Location = SD.Point(92, 6)
+
+        def on_copy_doc(s, e):
+            txt = self.tb_preview.Text
+            if txt.strip():
+                WF.Clipboard.SetText(txt)
+                self.set_status("✅ K-에듀파인 품의서 본문이 클립보드에 복사되었습니다! (바로 Ctrl+V)")
+
+        b_copy_doc.Click += self._keep(on_copy_doc)
+
+        b_copy_tsv = mk_btn("📊 표 복사", (2, 132, 199), (255, 255, 255), 76, 34)
+        b_copy_tsv.Location = SD.Point(274, 6)
+
+        def on_copy_tsv(s, e):
+            tsv = build_tsv_table(self._collect_items_from_grid(), self.tb_shipping.Text)
+            WF.Clipboard.SetText(tsv)
+            self.set_status("✅ 엑셀·한글 표용 품목 내역이 복사되었습니다! (엑셀/한글에서 Ctrl+V)")
+
+        b_copy_tsv.Click += self._keep(on_copy_tsv)
+
+        b_csv = mk_btn("💾 엑셀저장", (71, 85, 105), (255, 255, 255), 74, 34)
+        b_csv.Location = SD.Point(354, 6)
+
+        def on_save_csv(s, e):
+            sfd = WF.SaveFileDialog()
+            sfd.Title = "물품 구입 내역서 저장 (엑셀 CSV)"
+            sfd.Filter = "엑셀 CSV 파일|*.csv"
+            sfd.FileName = f"물품구입내역서_{datetime.date.today().strftime('%Y%m%d')}.csv"
+            if sfd.ShowDialog(f) == WF.DialogResult.OK:
+                save_csv_utf8_bom(sfd.FileName, self._collect_items_from_grid(), self.tb_shipping.Text)
+                self.set_status(f"✅ 엑셀 내역서 저장 완료: {os.path.basename(sfd.FileName)}")
+            sfd.Dispose()
+
+        b_csv.Click += self._keep(on_save_csv)
+
+        bbar.Controls.Add(chk_vat)
+        bbar.Controls.Add(b_copy_doc)
+        bbar.Controls.Add(b_copy_tsv)
+        bbar.Controls.Add(b_csv)
+
+        # 4) 실시간 품의서 미리보기 텍스트창
+        tb_prev = WF.TextBox()
+        tb_prev.Dock = WF.DockStyle.Fill
+        tb_prev.Multiline = True
+        tb_prev.ScrollBars = WF.ScrollBars.Vertical
+        tb_prev.Font = SD.Font("맑은 고딕", 9.3)
+        tb_prev.BackColor = SD.Color.White
+        tb_prev.BorderStyle = WF.BorderStyle.FixedSingle
+        self.tb_preview = tb_prev
+
+        right.Controls.Add(tb_prev)
+        right.Controls.Add(bbar)
+        right.Controls.Add(form_pnl)
+        right.Controls.Add(pbar)
+
+        # ── 이미지 드래그앤드롭 핸들러 ──
+        def on_drag_enter(s, e):
+            if e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+                e.Effect = WF.DragDropEffects.Copy
+            else:
+                e.Effect = getattr(WF.DragDropEffects, "None")
+
+        def on_drag_drop(s, e):
+            if e.Data.GetDataPresent(WF.DataFormats.FileDrop):
+                for fp in list(e.Data.GetData(WF.DataFormats.FileDrop)):
+                    if os.path.isfile(fp) and os.path.splitext(fp)[1].lower() in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+                        try:
+                            self.analyze_pil_image(Image.open(fp).copy())
+                        except Exception as ex:
+                            self.set_status(f"이미지 열기 실패: {ex}", is_error=True)
+                        break
+
+        for tgt in (f, thumb_pnl, pic, lbl_dh):
+            tgt.AllowDrop = True
+            tgt.DragEnter += self._keep(on_drag_enter)
+            tgt.DragDrop += self._keep(on_drag_drop)
+
+        self._update_preview()
+
+
+class PurchaseReqManager:
+    """쌤 데스크 메인 앱과 연동되는 스샷 품의서 매니저."""
+
+    def __init__(self, app, data_dir):
+        self.app = app
+        self.data_dir = data_dir
+        self.ui_form = PurchaseReqForm(self)
+
+    def is_active(self):
+        return self.ui_form.is_visible()
+
+    def toggle(self):
+        if self.ui_form.is_visible():
+            self.ui_form.hide()
+        else:
+            self.ui_form.show()
+        if self.app and getattr(self.app, "dock", None):
+            self.app.dock.redraw_ui()
+
+    def show(self):
+        self.ui_form.show()
+        if self.app and getattr(self.app, "dock", None):
+            self.app.dock.redraw_ui()
+
+    def hide(self):
+        self.ui_form.hide()

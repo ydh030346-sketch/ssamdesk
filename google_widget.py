@@ -88,6 +88,11 @@ try:
 except Exception:
     quick_print = None
 
+try:
+    import purchase_req
+except Exception:
+    purchase_req = None
+
 
 def get_resource_path(*parts):
     """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 리소스 경로를 정확히 찾습니다."""
@@ -126,7 +131,7 @@ CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snipp
 TOOL_ORDER = ["panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "quickprint",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "poomui", "converter", "quickprint",
     "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything",
 ]
 CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "panseo", "capture", "qr", "zoomit", "snipaste"]
@@ -285,6 +290,16 @@ WIDGETS = {
         "tint_rgb": (224, 242, 254),
         "icon": "converter.png",
     },
+    "poomui": {
+        "title": "스샷 품의서 (물품 스샷 → K-에듀파인 품의서 자동 작성)",
+        "header_short": "품의서",
+        "short": "품의서",
+        "is_purchase_req": True,
+        "rgb": (13, 148, 136),
+        "hover_rgb": (15, 118, 110),
+        "tint_rgb": (204, 251, 241),
+        "icon": "poomui.png",
+    },
     "quickprint": {
         "title": "빠른 인쇄 (문서를 끌어다 놓으면 인쇄창 바로 열림!)",
         "header_short": "빠른인쇄",
@@ -377,7 +392,7 @@ SLIM_DOUBLE_THICKNESS = 86
 SLIM_MINI_SIZE = 48
 
 DOCK_CATEGORIES = [
-    ("cat_work",  "업무 · 구글", (26, 115, 232),  (232, 240, 254), ["calendar", "keep", "tasks", "quicknote", "memo", "snippets"]),
+    ("cat_work",  "업무 · 구글", (26, 115, 232),  (232, 240, 254), ["calendar", "keep", "tasks", "quicknote", "memo", "snippets", "poomui"]),
     ("cat_class", "교실 수업",   (16, 185, 129),  (236, 253, 245), ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic"]),
     ("cat_tool",  "판서 · 변환 · 인쇄", (2, 132, 199),   (224, 242, 254), ["converter", "quickprint", "panseo", "capture", "qr"]),
     ("cat_util",  "PC 유틸",     (217, 119, 6),   (254, 243, 199), ["zoomit", "snipaste", "picpick", "everything"]),
@@ -748,11 +763,17 @@ def load_config():
                 qp_at = (ei.index("converter") + 1) if "converter" in ei else len(ei)
                 ei.insert(qp_at, "quickprint")
             cfg["enabled_items"] = ei
+        if prev_ver < 17 and isinstance(cfg.get("enabled_items"), list):
+            ei = list(cfg["enabled_items"])
+            if "poomui" not in ei:
+                pm_at = (ei.index("snippets") + 1) if "snippets" in ei else len(ei)
+                ei.insert(pm_at, "poomui")
+            cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "converter", "quickprint", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "snippets", "poomui", "converter", "quickprint", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -770,7 +791,7 @@ def load_config():
         cfg.setdefault("dock", {})
         if "layout_mode" not in cfg["dock"]:
             cfg["dock"]["layout_mode"] = "double"
-    cfg["unified_version"] = 16
+    cfg["unified_version"] = 17
     return cfg
 
 
@@ -1941,6 +1962,8 @@ class UnifiedDock:
             self.app.doc_toolkit.toggle()
         elif ck == "quickprint" and getattr(self.app, "quick_print", None):
             self.app.quick_print.toggle()
+        elif ck == "poomui" and getattr(self.app, "purchase_req", None):
+            self.app.purchase_req.toggle()
         elif ck == "capture" and self.app.classroom_tools:
             self.app.classroom_tools.start_capture_to_panseo()
         elif ck == "zoomit" and getattr(self, "zoomit_popup", None):
@@ -1989,6 +2012,8 @@ class UnifiedDock:
             open_states["converter"] = self.app.doc_toolkit.is_active()
         if getattr(self.app, "quick_print", None):
             open_states["quickprint"] = self.app.quick_print.is_active()
+        if getattr(self.app, "purchase_req", None):
+            open_states["poomui"] = self.app.purchase_req.is_active()
         if getattr(self.app, "class_magic", None):
             open_states["magic"] = self.app.class_magic.is_active()
         for tk_key, tool in self.app.tools.items():
@@ -5051,6 +5076,7 @@ class App:
         self.classroom_tools = classroom_tools.ClassroomToolsManager(self, DATA_DIR) if classroom_tools else None
         self.doc_toolkit = doc_toolkit.DocToolkitManager(self) if doc_toolkit else None
         self.quick_print = quick_print.QuickPrintManager(self) if quick_print else None
+        self.purchase_req = purchase_req.PurchaseReqManager(self, DATA_DIR) if purchase_req else None
         self.class_magic = class_magic.ClassMagicManager(self, DATA_DIR) if class_magic else None
         self.cloud_sync = cloud_sync.CloudSyncManager(self, DATA_DIR) if cloud_sync else None
         self.updater = auto_updater.SharedDriveAutoUpdater(self) if auto_updater else None
@@ -5169,6 +5195,8 @@ class App:
             self.doc_toolkit.hide()
         if getattr(self, "quick_print", None) and "quickprint" not in active:
             self.quick_print.hide()
+        if getattr(self, "purchase_req", None) and "poomui" not in active:
+            self.purchase_req.hide()
         if getattr(self, "class_magic", None) and "magic" not in active:
             self.class_magic.hide()
 
@@ -5205,6 +5233,8 @@ class App:
                 self.doc_toolkit.hide()
             if getattr(self, "quick_print", None):
                 self.quick_print.hide()
+            if getattr(self, "purchase_req", None):
+                self.purchase_req.hide()
             if self.sticky_memo:
                 self.sticky_memo.suspend_for_class_mode()
         else:
@@ -5228,6 +5258,8 @@ class App:
             self.doc_toolkit.hide()
         if getattr(self, "quick_print", None):
             self.quick_print.hide()
+        if getattr(self, "purchase_req", None):
+            self.purchase_req.hide()
         if getattr(self, "class_magic", None):
             self.class_magic.hide()
 
@@ -5404,6 +5436,12 @@ class App:
                 "🖨️ 빠른 인쇄 (드래그&드롭)",
                 lambda: self.quick_print.toggle(),
                 checked=lambda item: self.quick_print.is_active(),
+            ))
+        if "poomui" in active and getattr(self, "purchase_req", None):
+            items.append(pystray.MenuItem(
+                "🧾 스샷 품의서 (K-에듀파인)",
+                lambda: self.purchase_req.toggle(),
+                checked=lambda item: self.purchase_req.is_active(),
             ))
         active_tools = [tk for tk in TOOL_ORDER if tk in active]
         if active_tools:
