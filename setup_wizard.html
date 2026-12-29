@@ -357,6 +357,7 @@
         <label class="tool-chk"><input type="checkbox" id="chk_picker" checked> 🎲 우리 반 학생 뽑기</label>
         <label class="tool-chk"><input type="checkbox" id="chk_seat" checked> 🪑 자리 바꾸기 · 모둠 점수판</label>
         <label class="tool-chk"><input type="checkbox" id="chk_notice" checked> 📋 알림장 원클릭 생성기</label>
+        <label class="tool-chk"><input type="checkbox" id="chk_doneboard" checked> ✅ 다했어요! (과제 제출 체크판)</label>
         <label class="tool-chk"><input type="checkbox" id="chk_snippets" checked> ✂️ 상용구 클립보드</label>
         <label class="tool-chk"><input type="checkbox" id="chk_poomui" checked> 🧾 스샷 품의서 (K-에듀파인)</label>
         <label class="tool-chk"><input type="checkbox" id="chk_magic" checked> ✨ 교실 매직 5종 (소음·효과음·구슬병·유튜브·스포트라이트)</label>
@@ -430,7 +431,7 @@
 
 <script>
 (function() {
-  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'seat', 'notice', 'magic', 'curtain', 'snippets', 'poomui', 'converter', 'quickprint', 'panseo', 'capture', 'qr', 'zoomit', 'snipaste', 'picpick', 'everything'];
+  const ALL_KEYS = ['calendar', 'keep', 'tasks', 'morning', 'meal', 'quicknote', 'memo', 'timer', 'timetable', 'picker', 'seat', 'notice', 'doneboard', 'magic', 'curtain', 'snippets', 'poomui', 'converter', 'quickprint', 'panseo', 'capture', 'qr', 'zoomit', 'snipaste', 'picpick', 'everything'];
   const DS_KEYS = ['roster', 'observation', 'attendance', 'subject_creative', 'counseling', 'class_log'];
   let useNotion = true;
   let selectedMeal = { schoolName: '', atptCode: '', schulCode: '' };

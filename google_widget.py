@@ -98,6 +98,11 @@ try:
 except Exception:
     tv_curtain = None
 
+try:
+    import done_board
+except Exception:
+    done_board = None
+
 
 def get_resource_path(*parts):
     """소스 실행 및 PyInstaller 설치본(.exe) 양쪽에서 리소스 경로를 정확히 찾습니다."""
@@ -136,10 +141,10 @@ CLASSROOM_TOOL_ORDER = ["timer", "timetable", "picker", "seat", "notice", "snipp
 TOOL_ORDER = ["panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"]
 DOCK_ORDER = [
     "calendar", "keep", "tasks", "morning", "meal",
-    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "curtain", "snippets", "poomui", "converter", "quickprint",
+    "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "doneboard", "magic", "curtain", "snippets", "poomui", "converter", "quickprint",
     "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything",
 ]
-CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "curtain", "panseo", "capture", "qr", "zoomit", "snipaste"]
+CLASS_MODE_KEYS = ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "doneboard", "magic", "curtain", "panseo", "capture", "qr", "zoomit", "snipaste"]
 WIDGET_ORDER = WEB_WIDGET_ORDER  # 호환 유지
 
 WIDGETS = {
@@ -315,6 +320,16 @@ WIDGETS = {
         "tint_rgb": (224, 231, 255),
         "icon": "curtain.png",
     },
+    "doneboard": {
+        "title": "다했어요! (학생 과제·준비물 제출 체크판 + 교실 TV)",
+        "header_short": "다했어요!",
+        "short": "다했어요!",
+        "is_done_board": True,
+        "rgb": (16, 185, 129),
+        "hover_rgb": (5, 150, 105),
+        "tint_rgb": (209, 250, 229),
+        "icon": "doneboard.png",
+    },
     "quickprint": {
         "title": "빠른 인쇄 (문서를 끌어다 놓으면 인쇄창 바로 열림!)",
         "header_short": "빠른인쇄",
@@ -408,7 +423,7 @@ SLIM_MINI_SIZE = 48
 
 DOCK_CATEGORIES = [
     ("cat_work",  "업무 · 구글", (26, 115, 232),  (232, 240, 254), ["calendar", "keep", "tasks", "quicknote", "memo", "snippets", "poomui"]),
-    ("cat_class", "교실 수업",   (16, 185, 129),  (236, 253, 245), ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "magic", "curtain"]),
+    ("cat_class", "교실 수업",   (16, 185, 129),  (236, 253, 245), ["morning", "meal", "timer", "timetable", "picker", "seat", "notice", "doneboard", "magic", "curtain"]),
     ("cat_tool",  "판서 · 변환 · 인쇄", (2, 132, 199),   (224, 242, 254), ["converter", "quickprint", "panseo", "capture", "qr"]),
     ("cat_util",  "PC 유틸",     (217, 119, 6),   (254, 243, 199), ["zoomit", "snipaste", "picpick", "everything"]),
 ]
@@ -790,11 +805,17 @@ def load_config():
                 ct_at = (ei.index("magic") + 1) if "magic" in ei else len(ei)
                 ei.insert(ct_at, "curtain")
             cfg["enabled_items"] = ei
+        if prev_ver < 19 and isinstance(cfg.get("enabled_items"), list):
+            ei = list(cfg["enabled_items"])
+            if "doneboard" not in ei:
+                db_at = (ei.index("notice") + 1) if "notice" in ei else len(ei)
+                ei.insert(db_at, "doneboard")
+            cfg["enabled_items"] = ei
     else:
         cfg.setdefault("setup_completed", False)
         cfg.setdefault(
             "enabled_items",
-            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "magic", "curtain", "snippets", "poomui", "converter", "quickprint", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
+            ["calendar", "keep", "tasks", "meal", "quicknote", "memo", "timer", "timetable", "picker", "seat", "notice", "doneboard", "magic", "curtain", "snippets", "poomui", "converter", "quickprint", "panseo", "capture", "qr", "zoomit", "snipaste", "picpick", "everything"],
         )
 
     cfg.setdefault("messenger_to_keep", True)
@@ -812,7 +833,7 @@ def load_config():
         cfg.setdefault("dock", {})
         if "layout_mode" not in cfg["dock"]:
             cfg["dock"]["layout_mode"] = "double"
-    cfg["unified_version"] = 18
+    cfg["unified_version"] = 19
     return cfg
 
 
@@ -1987,6 +2008,8 @@ class UnifiedDock:
             self.app.purchase_req.toggle()
         elif ck == "curtain" and getattr(self.app, "tv_curtain", None):
             self.app.tv_curtain.toggle()
+        elif ck == "doneboard" and getattr(self.app, "done_board", None):
+            self.app.done_board.toggle()
         elif ck == "capture" and self.app.classroom_tools:
             self.app.classroom_tools.start_capture_to_panseo()
         elif ck == "zoomit" and getattr(self, "zoomit_popup", None):
@@ -2039,6 +2062,8 @@ class UnifiedDock:
             open_states["poomui"] = self.app.purchase_req.is_active()
         if getattr(self.app, "tv_curtain", None):
             open_states["curtain"] = self.app.tv_curtain.is_active()
+        if getattr(self.app, "done_board", None):
+            open_states["doneboard"] = self.app.done_board.is_active()
         if getattr(self.app, "class_magic", None):
             open_states["magic"] = self.app.class_magic.is_active()
         for tk_key, tool in self.app.tools.items():
@@ -5070,6 +5095,7 @@ class App:
         self.quick_print = quick_print.QuickPrintManager(self) if quick_print else None
         self.purchase_req = purchase_req.PurchaseReqManager(self, DATA_DIR) if purchase_req else None
         self.tv_curtain = tv_curtain.TvCurtainManager(self) if tv_curtain else None
+        self.done_board = done_board.DoneBoardManager(self, DATA_DIR) if done_board else None
         self.class_magic = class_magic.ClassMagicManager(self, DATA_DIR) if class_magic else None
         self.cloud_sync = cloud_sync.CloudSyncManager(self, DATA_DIR) if cloud_sync else None
         self.updater = auto_updater.SharedDriveAutoUpdater(self) if auto_updater else None
@@ -5192,6 +5218,8 @@ class App:
             self.purchase_req.hide()
         if getattr(self, "tv_curtain", None) and "curtain" not in active:
             self.tv_curtain.hide_curtain()
+        if getattr(self, "done_board", None) and "doneboard" not in active:
+            self.done_board.hide()
         if getattr(self, "class_magic", None) and "magic" not in active:
             self.class_magic.hide()
 
@@ -5257,6 +5285,8 @@ class App:
             self.purchase_req.hide()
         if getattr(self, "tv_curtain", None):
             self.tv_curtain.hide_curtain()
+        if getattr(self, "done_board", None):
+            self.done_board.hide()
         if getattr(self, "class_magic", None):
             self.class_magic.hide()
 
