@@ -1113,7 +1113,7 @@ class DocToolkitForm(WF.Form):
     # ── TAB 3: PDF 도구 ──────────────────────────────────────────────────────
     def _build_pdf_tab(self, pnl):
         info = WF.Label()
-        info.Text = "여러 PDF를 하나로 합치거나, 특정 페이지만 추출/분할하고, PDF를 PNG 이미지로 바꿉니다."
+        info.Text = "PDF 합치기·분할·PNG 변환뿐 아니라, 이미지(JPG/PNG)를 끌어다 놓아 바로 PDF로 만들 수 있습니다."
         info.Font = SD.Font("Malgun Gothic", 8.6)
         info.ForeColor = c_hex("#475569")
         info.Location = SD.Point(0, 2)
@@ -1124,26 +1124,26 @@ class DocToolkitForm(WF.Form):
         self.lb_pdf.Font = SD.Font("Malgun Gothic", 9.0)
         self.lb_pdf.Location = SD.Point(0, 28)
         self.lb_pdf.Size = SD.Size(610, 270)
-        self._wire_file_drop(self.lb_pdf, {".pdf"})
+        self._wire_file_drop(self.lb_pdf, {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"})
         pnl.Controls.Add(self.lb_pdf)
 
-        b_add = make_flat_button("+ PDF 추가", "#F1F5F9", "#334155", (88, 28), 8.6, True, "#CBD5E1")
+        b_add = make_flat_button("+ PDF·이미지", "#F1F5F9", "#334155", (92, 28), 8.4, True, "#CBD5E1")
         b_add.Location = SD.Point(0, 306)
         b_add.Click += self._pdf_add_files
         pnl.Controls.Add(b_add)
 
-        b_up = make_flat_button("▲ 위로", "#F1F5F9", "#334155", (64, 28), 8.4, False, "#CBD5E1")
-        b_up.Location = SD.Point(94, 306)
+        b_up = make_flat_button("▲ 위로", "#F1F5F9", "#334155", (62, 28), 8.4, False, "#CBD5E1")
+        b_up.Location = SD.Point(96, 306)
         b_up.Click += lambda s, e: self._move_listbox(self.lb_pdf, -1)
         pnl.Controls.Add(b_up)
 
-        b_dn = make_flat_button("▼ 아래", "#F1F5F9", "#334155", (64, 28), 8.4, False, "#CBD5E1")
-        b_dn.Location = SD.Point(164, 306)
+        b_dn = make_flat_button("▼ 아래", "#F1F5F9", "#334155", (62, 28), 8.4, False, "#CBD5E1")
+        b_dn.Location = SD.Point(162, 306)
         b_dn.Click += lambda s, e: self._move_listbox(self.lb_pdf, 1)
         pnl.Controls.Add(b_dn)
 
-        b_clr = make_flat_button("비우기", "#F1F5F9", "#64748B", (64, 28), 8.4, False, "#CBD5E1")
-        b_clr.Location = SD.Point(234, 306)
+        b_clr = make_flat_button("비우기", "#F1F5F9", "#64748B", (60, 28), 8.4, False, "#CBD5E1")
+        b_clr.Location = SD.Point(228, 306)
         b_clr.Click += lambda s, e: self.lb_pdf.Items.Clear()
         pnl.Controls.Add(b_clr)
 
@@ -1161,20 +1161,25 @@ class DocToolkitForm(WF.Form):
         self.tb_pdf_range.Size = SD.Size(178, 24)
         pnl.Controls.Add(self.tb_pdf_range)
 
-        b_merge = make_flat_button("PDF 하나로 합치기", "#0284C7", "#FFFFFF", (196, 38), 9.5, True)
+        b_merge = make_flat_button("PDF 하나로 합치기", "#0284C7", "#FFFFFF", (146, 38), 9.0, True)
         b_merge.Location = SD.Point(0, 348)
         b_merge.Click += self._pdf_merge
         pnl.Controls.Add(b_merge)
 
-        b_split = make_flat_button("페이지 나누기 / 추출", "#4F46E5", "#FFFFFF", (196, 38), 9.5, True)
-        b_split.Location = SD.Point(206, 348)
+        b_split = make_flat_button("페이지 나누기/추출", "#4F46E5", "#FFFFFF", (146, 38), 9.0, True)
+        b_split.Location = SD.Point(154, 348)
         b_split.Click += self._pdf_split
         pnl.Controls.Add(b_split)
 
-        b_png = make_flat_button("PDF → PNG 이미지", "#10B981", "#FFFFFF", (198, 38), 9.5, True)
-        b_png.Location = SD.Point(412, 348)
+        b_png = make_flat_button("PDF → PNG 이미지", "#10B981", "#FFFFFF", (148, 38), 9.0, True)
+        b_png.Location = SD.Point(308, 348)
         b_png.Click += self._pdf_to_img
         pnl.Controls.Add(b_png)
+
+        b_i2p = make_flat_button("🖼️ 이미지 → PDF", "#EA580C", "#FFFFFF", (146, 38), 9.2, True)
+        b_i2p.Location = SD.Point(464, 348)
+        b_i2p.Click += self._pdf_from_images
+        pnl.Controls.Add(b_i2p)
 
     def _move_listbox(self, lb, delta):
         idx = lb.SelectedIndex
@@ -1190,12 +1195,32 @@ class DocToolkitForm(WF.Form):
     def _pdf_add_files(self, s, e):
         ofd = WF.OpenFileDialog()
         ofd.Multiselect = True
-        ofd.Filter = "PDF 파일 (*.pdf)|*.pdf"
+        ofd.Filter = "PDF 및 이미지|*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.bmp|PDF 파일 (*.pdf)|*.pdf|이미지 파일|*.png;*.jpg;*.jpeg;*.webp;*.bmp"
         if ofd.ShowDialog(self) == WF.DialogResult.OK:
             for f in ofd.FileNames:
                 if f not in list(self.lb_pdf.Items):
                     self.lb_pdf.Items.Add(f)
         ofd.Dispose()
+
+    def _pdf_from_images(self, s, e):
+        img_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+        files = [f for f in list(self.lb_pdf.Items) if os.path.splitext(f)[1].lower() in img_exts]
+        if not files:
+            ofd = WF.OpenFileDialog()
+            ofd.Title = "PDF로 변환할 이미지 선택 (여러 장 가능)"
+            ofd.Multiselect = True
+            ofd.Filter = "이미지 파일|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif|모든 파일|*.*"
+            if ofd.ShowDialog(self) == WF.DialogResult.OK:
+                files = list(ofd.FileNames)
+            ofd.Dispose()
+        if not files:
+            return
+        out_dir = os.path.dirname(files[0])
+        try:
+            outs, _, a_sz = batch_convert_images(files, out_dir, fmt="PDF_MERGE", max_width=0, quality=90)
+            self._set_status(f"✓ 이미지 {len(files)}장 → PDF 1개 변환 완료! ({os.path.basename(outs[0])})", out_dir)
+        except Exception as ex:
+            WF.MessageBox.Show(str(ex), "이미지 → PDF 오류", WF.MessageBoxButtons.OK, WF.MessageBoxIcon.Warning)
 
     def _pdf_merge(self, s, e):
         files = list(self.lb_pdf.Items)
@@ -1302,10 +1327,25 @@ class DocToolkitForm(WF.Form):
         self.cmb_img_q.SelectedIndex = 1
         pnl.Controls.Add(self.cmb_img_q)
 
-        self.btn_img_go = make_flat_button("이미지 일괄 변환 시작", "#0284C7", "#FFFFFF", (610, 38), 10.0, True)
+        self.btn_img_go = make_flat_button("이미지 일괄 변환 시작", "#0284C7", "#FFFFFF", (392, 38), 9.8, True)
         self.btn_img_go.Location = SD.Point(0, 348)
         self.btn_img_go.Click += self._img_run_convert
         pnl.Controls.Add(self.btn_img_go)
+
+        self.btn_img_pdf = make_flat_button("📄 바로 PDF로 합치기", "#EA580C", "#FFFFFF", (210, 38), 9.6, True)
+        self.btn_img_pdf.Location = SD.Point(400, 348)
+        self.btn_img_pdf.Click += self._img_quick_pdf
+        pnl.Controls.Add(self.btn_img_pdf)
+
+    def _img_quick_pdf(self, s, e):
+        files = list(self.lb_img.Items)
+        if not files:
+            self._img_add_files(s, e)
+            files = list(self.lb_img.Items)
+        if not files:
+            return
+        self.cmb_img_fmt.SelectedIndex = 3  # PDF 하나로 합치기
+        self._img_run_convert(s, e)
 
     def _img_add_files(self, s, e):
         ofd = WF.OpenFileDialog()
