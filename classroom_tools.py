@@ -1465,6 +1465,8 @@ class TimetableDdayForm(WF.Form):
             hl.TextAlign = SD.ContentAlignment.MiddleCenter
             hl.Location = SD.Point(col_w_time + gap + d * (col_w_day + gap), 0)
             hl.Size = SD.Size(col_w_day, row_h_hdr)
+            hl.Cursor = WF.Cursors.Hand
+            hl.Click += (lambda dd: (lambda s, e: self._select_prog_day(dd)))(d)
             self.grid_panel.Controls.Add(hl)
             self._day_headers.append(hl)
 
@@ -1512,15 +1514,26 @@ class TimetableDdayForm(WF.Form):
         tp_hdr.BackColor = c_hex("#EEF2FF")
         self.today_prog_box.Controls.Add(tp_hdr)
 
+        self._selected_prog_day = None  # None이면 오늘 요일(주말엔 월요일)
+
         self.lbl_tp_title = WF.Label()
-        self.lbl_tp_title.Text = "📘 오늘의 진도 (이지에듀 진도표 연동)"
-        self.lbl_tp_title.Font = SD.Font("Malgun Gothic", 8.6, SD.FontStyle.Bold)
+        self.lbl_tp_title.Text = "📘 진도"
+        self.lbl_tp_title.Font = SD.Font("Malgun Gothic", 8.5, SD.FontStyle.Bold)
         self.lbl_tp_title.ForeColor = c_hex("#3730A3")
         self.lbl_tp_title.AutoSize = True
         self.lbl_tp_title.Location = SD.Point(8, 6)
         tp_hdr.Controls.Add(self.lbl_tp_title)
 
-        self.btn_tp_imp = make_flat_button("📥 진도표(.hwpx/.hwp)", "#4F46E5", "#FFFFFF", (128, 22), 7.8, True)
+        # 월~금 요일 바로 선택 칩 버튼
+        self._tp_day_btns = []
+        for d_i, w_ch in enumerate(["월", "화", "수", "목", "금"]):
+            db = make_flat_button(w_ch, "#E0E7FF", "#3730A3", (26, 22), 8.0, True)
+            db.Location = SD.Point(322 + d_i * 28, 3)
+            db.Click += (lambda dd: (lambda s, e: self._select_prog_day(dd)))(d_i)
+            tp_hdr.Controls.Add(db)
+            self._tp_day_btns.append(db)
+
+        self.btn_tp_imp = make_flat_button("📥 진도표(.hwpx)", "#4F46E5", "#FFFFFF", (128, 22), 7.8, True)
         self.btn_tp_imp.Location = SD.Point(470, 3)
         self.btn_tp_imp.Click += self._on_import_ezedu_progress
         tp_hdr.Controls.Add(self.btn_tp_imp)
@@ -1704,13 +1717,15 @@ class TimetableDdayForm(WF.Form):
             if items:
                 ez = self.manager.data.setdefault("ezedu", {"ics_url": "", "progress": [], "hours": []})
                 ez["progress"] = items
+                ez["progress_source_path"] = os.path.abspath(path)
                 self.manager.save()
                 self.refresh_all()
                 subjs = sorted({x.get("subject", "") for x in items if x.get("subject")})
+                hwpx_hint = "\n· 진도 항목을 [수정]하면 원본 .hwpx 파일에도 바로 반영할 수 있습니다!" if path.lower().endswith(".hwpx") else ""
                 WF.MessageBox.Show(
                     f"이지에듀 진도표 불러오기 완료!\n\n"
                     f"· 총 {len(items)}차시 ({len(subjs)}개 교과: {', '.join(subjs[:8])})\n"
-                    f"· 시간표 하단 [오늘의 진도]와 [교실 TV 시간표]에 오늘 날짜 진도가 자동 표시됩니다!",
+                    f"· 시간표 하단에서 월·화·수·목·금 요일을 눌러 진도를 바로 확인하세요!{hwpx_hint}",
                     "이지에듀 진도표 자동 연동",
                     WF.MessageBoxButtons.OK,
                     WF.MessageBoxIcon.Information,
@@ -1916,6 +1931,7 @@ class TimetableDdayForm(WF.Form):
                 items = ezedu_sync.parse_ezedu_progress(ofd.FileName)
                 ez = self.manager.data.setdefault("ezedu", {"ics_url": "", "progress": [], "hours": []})
                 ez["progress"] = items
+                ez["progress_source_path"] = os.path.abspath(ofd.FileName)
                 self.manager.save()
                 self._set_ez_view("progress")
                 self.refresh_all()
@@ -2495,16 +2511,164 @@ class TimetableDdayForm(WF.Form):
         self.update_tv_button_state()
         self.manager.refresh_tv_if_open()
 
+    def _select_prog_day(self, day_idx):
+        self._selected_prog_day = max(0, min(4, int(day_idx)))
+        self._refresh_today_progress()
+
+    def _compute_selected_prog_date(self, day_idx):
+        """현재 보고 있는 연간시간표 주차(또는 이번 주)에서 선택한 요일(0=월..4=금)의 정확한 날짜를 구합니다."""
+        tt = self.manager.data.get("timetable") or {}
+        weeks = tt.get("annual_weeks") or []
+        if weeks:
+            idx = max(0, min(len(weeks) - 1, int(tt.get("annual_week_idx", 0))))
+            wk = weeks[idx]
+            try:
+                sd = datetime.date.fromisoformat(wk["start_date"])
+                mon = sd - datetime.timedelta(days=sd.weekday())
+                return mon + datetime.timedelta(days=day_idx)
+            except Exception:
+                pass
+        today = datetime.date.today()
+        wd = today.weekday()
+        mon = (today - datetime.timedelta(days=wd)) if wd <= 4 else (today + datetime.timedelta(days=(7 - wd)))
+        return mon + datetime.timedelta(days=day_idx)
+
+    def _edit_progress_item_dialog(self, item):
+        """진도 항목(단원·차시·학습주제·쪽수)을 수정하고, 원본 HWPX 파일에도 직접 반영합니다."""
+        ez = self.manager.data.setdefault("ezedu", {"ics_url": "", "progress": [], "hours": []})
+        src_path = (ez.get("progress_source_path") or "").strip()
+        hwpx_loc = item.get("hwpx_loc")
+        can_write_hwpx = bool(ezedu_sync and hwpx_loc and src_path and src_path.lower().endswith(".hwpx") and os.path.exists(src_path))
+
+        dlg = WF.Form()
+        dlg.Text = f"진도 수정 — {item.get('subject', '')} ({item.get('date', '')})"
+        dlg.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+        dlg.StartPosition = WF.FormStartPosition.CenterParent
+        dlg.MaximizeBox = False
+        dlg.MinimizeBox = False
+        dlg.TopMost = True
+        dlg.Size = SD.Size(470, 290)
+
+        def add_row(lbl_t, y, val):
+            lb = WF.Label()
+            lb.Text = lbl_t
+            lb.Font = SD.Font("Malgun Gothic", 8.8, SD.FontStyle.Bold)
+            lb.Location = SD.Point(16, y + 3)
+            lb.Size = SD.Size(68, 20)
+            dlg.Controls.Add(lb)
+            tb = WF.TextBox()
+            tb.Text = str(val or "")
+            tb.Font = SD.Font("Malgun Gothic", 9.0)
+            tb.Location = SD.Point(88, y)
+            tb.Size = SD.Size(350, 24)
+            dlg.Controls.Add(tb)
+            return tb
+
+        tb_unit = add_row("단원명:", 16, item.get("unit", ""))
+        tb_chasi = add_row("차시:", 50, item.get("chasi", ""))
+        tb_topic = add_row("학습주제:", 84, item.get("topic", ""))
+        tb_pages = add_row("쪽수:", 118, item.get("pages", ""))
+
+        chk_hwpx = WF.CheckBox()
+        if can_write_hwpx:
+            chk_hwpx.Text = f"원본 HWPX 파일에도 바로 수정 반영 ({os.path.basename(src_path)})"
+            chk_hwpx.Checked = True
+            chk_hwpx.Enabled = True
+            chk_hwpx.ForeColor = c_hex("#047857")
+        else:
+            chk_hwpx.Text = "원본 .hwpx 파일 경로 없음 (진도표 .hwpx를 다시 불러오면 직접 수정 가능)"
+            chk_hwpx.Checked = False
+            chk_hwpx.Enabled = False
+            chk_hwpx.ForeColor = c_hex("#94A3B8")
+        chk_hwpx.Font = SD.Font("Malgun Gothic", 8.3, SD.FontStyle.Bold if can_write_hwpx else SD.FontStyle.Regular)
+        chk_hwpx.Location = SD.Point(16, 158)
+        chk_hwpx.Size = SD.Size(426, 24)
+        dlg.Controls.Add(chk_hwpx)
+
+        lbl_note = WF.Label()
+        lbl_note.Text = "※ 최초 수정 시 같은 폴더에 '_원본백업.hwpx' 안전 복사본이 자동 생성됩니다."
+        lbl_note.Font = SD.Font("Malgun Gothic", 7.9)
+        lbl_note.ForeColor = c_hex("#64748B")
+        lbl_note.Location = SD.Point(16, 184)
+        lbl_note.Size = SD.Size(426, 20)
+        dlg.Controls.Add(lbl_note)
+
+        b_ok = make_flat_button("저장", "#4F46E5", "#FFFFFF", (84, 30), 9.0, True)
+        b_ok.Location = SD.Point(264, 212)
+        b_ok.DialogResult = WF.DialogResult.OK
+        dlg.Controls.Add(b_ok)
+
+        b_no = make_flat_button("취소", "#F1F5F9", "#334155", (84, 30), 9.0, False, "#CBD5E1")
+        b_no.Location = SD.Point(354, 212)
+        b_no.DialogResult = WF.DialogResult.Cancel
+        dlg.Controls.Add(b_no)
+
+        if dlg.ShowDialog(self) == WF.DialogResult.OK:
+            new_unit = tb_unit.Text.strip()
+            new_chasi = tb_chasi.Text.strip()
+            new_topic = tb_topic.Text.strip()
+            new_pages = tb_pages.Text.strip()
+
+            item["unit"] = new_unit
+            item["chasi"] = new_chasi
+            item["topic"] = new_topic
+            item["pages"] = new_pages
+            self.manager.save()
+
+            if chk_hwpx.Checked and can_write_hwpx:
+                edits = []
+                if hwpx_loc.get("unit_addr"):
+                    edits.append((hwpx_loc["unit_addr"][0], hwpx_loc["unit_addr"][1], new_unit))
+                if hwpx_loc.get("chasi_addr"):
+                    edits.append((hwpx_loc["chasi_addr"][0], hwpx_loc["chasi_addr"][1], new_chasi))
+                if hwpx_loc.get("topic_addr"):
+                    edits.append((hwpx_loc["topic_addr"][0], hwpx_loc["topic_addr"][1], new_topic))
+                if hwpx_loc.get("pages_addr"):
+                    edits.append((hwpx_loc["pages_addr"][0], hwpx_loc["pages_addr"][1], new_pages or "-"))
+                try:
+                    ezedu_sync.update_hwpx_cells(
+                        src_path,
+                        hwpx_loc["section"],
+                        int(hwpx_loc["table_idx"]),
+                        edits,
+                        make_backup=True,
+                    )
+                except Exception as ex:
+                    WF.MessageBox.Show(
+                        f"쌤 데스크에는 저장되었으나 원본 HWPX 반영 중 오류가 발생했습니다.\n(한글에서 파일이 열려 있다면 닫고 다시 시도해 주세요)\n\n{ex}",
+                        "원본 HWPX 수정 알림",
+                        WF.MessageBoxButtons.OK,
+                        WF.MessageBoxIcon.Warning,
+                    )
+
+            self._refresh_today_progress()
+            self._refresh_ezedu_list()
+            self.manager.refresh_tv_if_open()
+        dlg.Dispose()
+
     def _refresh_today_progress(self):
-        """오늘 교시별 시간표에 이지에듀 진도표의 정확한 단원·차시·학습주제·쪽수를 매칭해 표시합니다."""
+        """선택한 요일(월~금)의 교시별 시간표에 이지에듀 진도표의 정확한 단원·차시·학습주제·쪽수를 매칭해 표시합니다."""
         if not hasattr(self, "tp_scroll") or self.tp_scroll is None or self.tp_scroll.IsDisposed:
             return
-        now = datetime.datetime.now()
-        wd = now.weekday()
-        day_key = str(wd) if wd <= 4 else "0"
-        wd_kr = WEEKDAY_NAMES[int(day_key)]
-        t_date = now.date() if wd <= 4 else (now.date() + datetime.timedelta(days=(7 - wd)))
-        self.lbl_tp_title.Text = f"📘 {'오늘' if wd <= 4 else '다음 월요일'}의 진도 ({t_date.month}월 {t_date.day}일 {wd_kr})"
+        today = datetime.date.today()
+        today_wd = today.weekday()
+        if self._selected_prog_day is None:
+            sel_day = today_wd if today_wd <= 4 else 0
+        else:
+            sel_day = self._selected_prog_day
+
+        day_key = str(sel_day)
+        wd_kr = WEEKDAY_NAMES[sel_day]
+        t_date = self._compute_selected_prog_date(sel_day)
+        is_today = (t_date == today)
+        tag_s = "오늘" if is_today else f"{wd_kr}요일"
+        self.lbl_tp_title.Text = f"📘 {tag_s} 진도 ({t_date.month}월 {t_date.day}일 {wd_kr})"
+
+        # 월~금 요일 칩 강조 갱신
+        for d_i, btn in enumerate(getattr(self, "_tp_day_btns", [])):
+            active = (d_i == sel_day)
+            btn.BackColor = c_hex("#4F46E5" if active else "#E0E7FF")
+            btn.ForeColor = c_hex("#FFFFFF" if active else "#3730A3")
 
         tt = self.manager.data.get("timetable") or {}
         day_map = (tt.get("grid") or {}).get(day_key, {})
@@ -2515,7 +2679,7 @@ class TimetableDdayForm(WF.Form):
 
         if not prog:
             lb = WF.Label()
-            lb.Text = "💡 이지에듀 진도표(.hwpx/.hwp/.xlsx)를 이 창에 끌어다 놓거나 우측 [📥 진도표] 버튼을 누르면\n오늘 1~6교시마다 배울 단원 · 차시 · 학습주제 · 쪽수가 자동으로 표시됩니다!"
+            lb.Text = "💡 이지에듀 진도표(.hwpx/.hwp/.xlsx)를 이 창에 끌어다 놓거나 우측 [📥 진도표] 버튼을 누르면\n월~금 요일별 1~6교시 단원 · 차시 · 학습주제 · 쪽수가 표시되고 원본 HWPX 수정도 가능합니다!"
             lb.Font = SD.Font("Malgun Gothic", 8.4)
             lb.ForeColor = c_hex("#64748B")
             lb.TextAlign = SD.ContentAlignment.MiddleCenter
@@ -2573,20 +2737,28 @@ class TimetableDdayForm(WF.Form):
                 un_s = f"{it['unit']} · " if (it.get("unit") and it["unit"] not in (it.get("topic") or "")) else ""
                 lbl_d.Text = f"{ch_s}{un_s}{it.get('topic', '')}{pg_s}"
                 lbl_d.ForeColor = c_hex("#94A3B8" if it.get("done") else "#1E293B")
+                lbl_d.Cursor = WF.Cursors.Hand
+                lbl_d.Click += (lambda item: (lambda s, e: self._edit_progress_item_dialog(item)))(it)
             else:
                 lbl_d.Text = "진도표에 해당 날짜/교과 항목 없음"
                 lbl_d.ForeColor = c_hex("#94A3B8")
             lbl_d.Font = SD.Font("Malgun Gothic", 8.3)
             lbl_d.AutoEllipsis = True
             lbl_d.Location = SD.Point(108, 4)
-            lbl_d.Size = SD.Size(468, 19)
+            lbl_d.Size = SD.Size(422, 19)
             row_p.Controls.Add(lbl_d)
+
+            if it:
+                b_ed = make_flat_button("수정", "#EEF2FF", "#4F46E5", (42, 20), 7.6, True)
+                b_ed.Location = SD.Point(534, 3)
+                b_ed.Click += (lambda item: (lambda s, e: self._edit_progress_item_dialog(item)))(it)
+                row_p.Controls.Add(b_ed)
 
             self.tp_scroll.Controls.Add(row_p)
 
         if not shown_any:
             lb = WF.Label()
-            lb.Text = "오늘 등록된 수업 시간표가 없습니다."
+            lb.Text = f"{wd_kr}요일에 등록된 수업 시간표가 없습니다."
             lb.Font = SD.Font("Malgun Gothic", 8.5)
             lb.ForeColor = c_hex("#64748B")
             lb.TextAlign = SD.ContentAlignment.MiddleCenter

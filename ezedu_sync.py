@@ -19,6 +19,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from xml.sax.saxutils import escape as _xml_escape
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -135,8 +136,8 @@ def _excel_serial_to_date(val):
 # ═══════════════════════════════════════════════════════════════════════════════
 # 2-B. 순수 파이썬 한글(.hwpx / .hwp 5.0) 표 추출기 (한컴오피스 없이 0.02초 파싱)
 # ═══════════════════════════════════════════════════════════════════════════════
-def _read_hwpx_tables(path):
-    """HWPX (ZIP + OWPML XML)에서 모든 표(<tbl>)를 [(table_name, rows), ...]로 추출합니다."""
+def _read_hwpx_tables_with_addrs(path):
+    """HWPX에서 모든 표와 각 셀의 (colAddr, rowAddr), 섹션명, 섹션 내 표 순번을 함께 추출합니다."""
     tables = []
     with zipfile.ZipFile(path, "r") as zf:
         sec_files = sorted(
@@ -146,20 +147,31 @@ def _read_hwpx_tables(path):
         t_idx = 0
         for sf in sec_files:
             root = ET.fromstring(zf.read(sf))
+            t_in_sec = 0
             for el in root.iter():
                 tag = el.tag.split("}")[-1]
                 if tag != "tbl":
                     continue
                 t_idx += 1
                 rows = []
+                addrs = []
                 for tr in el:
                     if tr.tag.split("}")[-1] != "tr":
                         continue
                     row_cells = []
+                    row_addrs = []
                     for tc in tr:
                         if tc.tag.split("}")[-1] != "tc":
                             continue
                         paras = []
+                        col_a = row_a = None
+                        for ch in tc:
+                            if ch.tag.split("}")[-1] == "cellAddr":
+                                try:
+                                    col_a = int(ch.attrib.get("colAddr", "-1"))
+                                    row_a = int(ch.attrib.get("rowAddr", "-1"))
+                                except Exception:
+                                    pass
                         for p in tc.iter():
                             if p.tag.split("}")[-1] == "p":
                                 p_txt = "".join(
@@ -168,11 +180,147 @@ def _read_hwpx_tables(path):
                                 if p_txt:
                                     paras.append(p_txt)
                         row_cells.append("\n".join(paras).strip())
+                        row_addrs.append((col_a, row_a))
                     if any(row_cells):
                         rows.append(row_cells)
+                        addrs.append(row_addrs)
                 if rows:
-                    tables.append((f"HWPX_Table{t_idx}", rows))
+                    tables.append((f"HWPX_Table{t_idx}", rows, addrs, sf, t_in_sec))
+                t_in_sec += 1
     return tables
+
+
+def _read_hwpx_tables(path):
+    """HWPX (ZIP + OWPML XML)에서 모든 표(<tbl>)를 [(table_name, rows), ...]로 추출합니다."""
+    return [(nm, rows) for nm, rows, _, _, _ in _read_hwpx_tables_with_addrs(path)]
+
+
+def update_hwpx_cells(hwpx_path, section_name, table_idx_in_sec, edits, make_backup=True):
+    """
+    원본 HWPX 파일의 지정된 표 셀(<hp:cellAddr colAddr=.. rowAddr=..>) 텍스트만
+    서식·네임스페이스·테두리 100% 보존 상태로 무손실 수정합니다.
+    edits: [(col_addr, row_addr, new_text), ...]
+    """
+    if not hwpx_path or not os.path.exists(hwpx_path):
+        raise FileNotFoundError(f"원본 HWPX 파일을 찾을 수 없습니다: {hwpx_path}")
+    if not hwpx_path.lower().endswith(".hwpx"):
+        raise ValueError("직접 수정은 .hwpx 파일만 지원합니다.")
+
+    # 최초 1회 안전 백업 생성
+    if make_backup:
+        stem, ext = os.path.splitext(hwpx_path)
+        bak = f"{stem}_원본백업{ext}"
+        if not os.path.exists(bak):
+            try:
+                import shutil
+                shutil.copy2(hwpx_path, bak)
+            except Exception:
+                pass
+
+    with zipfile.ZipFile(hwpx_path, "r") as zin:
+        entries = [(info, zin.read(info.filename)) for info in zin.infolist()]
+
+    sec_idx = -1
+    for i, (info, _) in enumerate(entries):
+        if info.filename == section_name:
+            sec_idx = i
+            break
+    if sec_idx < 0:
+        raise ValueError(f"HWPX 내부에서 {section_name}을 찾지 못했습니다.")
+
+    xml_str = entries[sec_idx][1].decode("utf-8")
+
+    # 섹션 내 table_idx_in_sec 번째 <hp:tbl ...> ... </hp:tbl> 범위 찾기 (중첩 안전)
+    tbl_spans = []
+    pos = 0
+    while True:
+        st = xml_str.find("<hp:tbl", pos)
+        if st < 0:
+            break
+        depth = 0
+        scan = st
+        end_pos = -1
+        while True:
+            nxt_open = xml_str.find("<hp:tbl", scan)
+            nxt_close = xml_str.find("</hp:tbl>", scan)
+            if nxt_close < 0:
+                break
+            if 0 <= nxt_open < nxt_close:
+                depth += 1
+                scan = nxt_open + 7
+            else:
+                depth -= 1
+                scan = nxt_close + 9
+                if depth == 0:
+                    end_pos = scan
+                    break
+        if end_pos < 0:
+            break
+        tbl_spans.append((st, end_pos))
+        pos = end_pos
+
+    if not (0 <= table_idx_in_sec < len(tbl_spans)):
+        raise ValueError(f"표 인덱스({table_idx_in_sec})를 찾지 못했습니다.")
+
+    t_start, t_end = tbl_spans[table_idx_in_sec]
+    tbl_xml = xml_str[t_start:t_end]
+
+    def _replace_tc_text(tc_xml, new_text):
+        esc = _xml_escape(str(new_text or ""))
+        tc_xml = re.sub(r"<hp:linesegarray>.*?</hp:linesegarray>", "", tc_xml, flags=re.DOTALL)
+        t_pat = re.compile(r"<hp:t(?:\s[^>]*)?>.*?</hp:t>|<hp:t(?:\s[^>]*)?/>", re.DOTALL)
+        cnt = [0]
+
+        def _sub(m):
+            cnt[0] += 1
+            if cnt[0] == 1:
+                return f"<hp:t>{esc}</hp:t>"
+            return "<hp:t></hp:t>"
+
+        new_tc, n = t_pat.subn(_sub, tc_xml)
+        if n > 0:
+            return new_tc
+        run_pat = re.compile(r"(<hp:run[^>]*>)(</hp:run>)")
+        new_tc, n2 = run_pat.subn(rf"\1<hp:t>{esc}</hp:t>\2", tc_xml, count=1)
+        if n2 > 0:
+            return new_tc
+        run_self = re.compile(r"<hp:run([^/>]*)/>")
+        new_tc, n3 = run_self.subn(rf"<hp:run\1><hp:t>{esc}</hp:t></hp:run>", tc_xml, count=1)
+        return new_tc if n3 > 0 else tc_xml
+
+    changed = 0
+    for col_a, row_a, new_val in edits:
+        if col_a is None or row_a is None or col_a < 0 or row_a < 0:
+            continue
+        marker_pat = re.compile(
+            rf'<hp:cellAddr\s+colAddr="{int(col_a)}"\s+rowAddr="{int(row_a)}"'
+        )
+        m = marker_pat.search(tbl_xml)
+        if not m:
+            continue
+        tc_start = tbl_xml.rfind("<hp:tc", 0, m.start())
+        tc_end = tbl_xml.find("</hp:tc>", m.end())
+        if tc_start < 0 or tc_end < 0:
+            continue
+        tc_end += len("</hp:tc>")
+        old_tc = tbl_xml[tc_start:tc_end]
+        new_tc = _replace_tc_text(old_tc, new_val)
+        if new_tc != old_tc:
+            tbl_xml = tbl_xml[:tc_start] + new_tc + tbl_xml[tc_end:]
+            changed += 1
+
+    if changed == 0:
+        return False
+
+    new_xml = xml_str[:t_start] + tbl_xml + xml_str[t_end:]
+    entries[sec_idx] = (entries[sec_idx][0], new_xml.encode("utf-8"))
+
+    tmp_path = hwpx_path + ".ssaem_tmp"
+    with zipfile.ZipFile(tmp_path, "w") as zout:
+        for info, data in entries:
+            zout.writestr(info, data)
+    os.replace(tmp_path, hwpx_path)
+    return True
 
 
 def _read_ole2_streams(path):
@@ -867,11 +1015,15 @@ def parse_ezedu_progress(path):
     - 'OOO 교육과정 연간지도계획' (주 | 기간 | 요일 | 단원명 | 차시 | 학습주제 | 쪽수 | 비고)
       병합 행(8열/6열) 구조를 완벽하게 파싱하여 모든 수업의 정확한 날짜(YYYY-MM-DD)를 계산합니다!
     """
-    sheets = read_spreadsheet_sheets(path)
+    is_hwpx = path.lower().endswith(".hwpx")
+    if is_hwpx:
+        raw_sheets = _read_hwpx_tables_with_addrs(path)
+    else:
+        raw_sheets = [(sn, rs, None, "", -1) for sn, rs in read_spreadsheet_sheets(path)]
     items = []
     default_year = datetime.date.today().year
 
-    for sname, rows in sheets:
+    for sname, rows, addrs, sec_file, t_in_sec in raw_sheets:
         if not rows:
             continue
 
@@ -910,13 +1062,14 @@ def parse_ezedu_progress(path):
             cur_sd = cur_ed = None
             cur_unit = ""
 
-            for row in rows[hdr_idx + 1:]:
+            for r_off, row in enumerate(rows[hdr_idx + 1:], hdr_idx + 1):
                 if not any(c.strip() for c in row):
                     continue
                 joined_r = "".join(row)
                 if "총시수" in joined_r or "합계" in joined_r:
                     continue
 
+                row_addrs = addrs[r_off] if (addrs is not None and r_off < len(addrs)) else None
                 # 8열(주, 기간/날짜, 요일, ...) vs 6열(요일, ...)
                 if len(row) >= 8 and (row[0].strip().isdigit() or re.search(r"\d+\s*[./]\s*\d+", row[1])):
                     if row[0].strip().isdigit():
@@ -929,10 +1082,33 @@ def parse_ezedu_progress(path):
                         if d_single:
                             cur_sd = cur_ed = datetime.date(sy + 1 if d_single.month <= 2 else sy, d_single.month, d_single.day)
                     tail = [c.strip() for c in row[2:8]]
+                    tail_addrs = row_addrs[2:8] if (row_addrs and len(row_addrs) >= 8) else None
                 elif len(row) >= 6:
                     tail = [c.strip() for c in row[:6]]
+                    tail_addrs = row_addrs[:6] if (row_addrs and len(row_addrs) >= 6) else None
                 else:
                     continue
+
+                hwpx_loc = None
+                if is_hwpx and tail_addrs and sec_file:
+                    if is_changche:
+                        hwpx_loc = {
+                            "section": sec_file,
+                            "table_idx": t_in_sec,
+                            "topic_addr": list(tail_addrs[1]),
+                            "chasi_addr": list(tail_addrs[3]),
+                            "unit_addr": list(tail_addrs[4]),
+                            "pages_addr": None,
+                        }
+                    else:
+                        hwpx_loc = {
+                            "section": sec_file,
+                            "table_idx": t_in_sec,
+                            "unit_addr": list(tail_addrs[1]),
+                            "chasi_addr": list(tail_addrs[2]),
+                            "topic_addr": list(tail_addrs[3]),
+                            "pages_addr": list(tail_addrs[4]),
+                        }
 
                 if is_changche:
                     # [요일, 학습주제, 활동내용, 차시, 영역, 비고]
@@ -974,6 +1150,7 @@ def parse_ezedu_progress(path):
                             "pages": pages_clean,
                             "date": d_str,
                             "done": False,
+                            "hwpx_loc": hwpx_loc,
                         })
                 else:
                     ch_one = " · ".join(ch_lines) if ch_lines else ""
@@ -990,6 +1167,7 @@ def parse_ezedu_progress(path):
                         "pages": pages_clean,
                         "date": d_str,
                         "done": False,
+                        "hwpx_loc": hwpx_loc,
                     })
             continue
 
