@@ -839,16 +839,163 @@ def parse_ezedu_timetable(path):
     return grid
 
 
+def _normalize_subject_key(s):
+    """과목명 매칭용 정규화 ('국어 교육과정 연간지도계획' -> '국어', '자율·자치활동' -> '자율')."""
+    s = re.sub(r"\s+", "", str(s or ""))
+    s = re.sub(r"교육과정.*$", "", s)
+    s = re.sub(r"연간지도계획.*$", "", s)
+    for k in ("국어", "수학", "사회", "과학", "영어", "도덕", "실과", "체육", "음악", "미술", "자율", "동아리", "진로", "봉사", "창체", "독서", "보건", "통합", "바른생활", "슬기로운생활", "즐거운생활"):
+        if s.startswith(k):
+            return k
+    return s
+
+
+def _weekday_date_in_range(sd, ed, w_kr):
+    """(sd, ed) 주간 범위에서 요일('월'..'금')에 해당하는 정확한 날짜를 계산합니다."""
+    wmap = {"월": 0, "화": 1, "수": 2, "목": 3, "금": 4}
+    wd = wmap.get((w_kr or "").strip()[:1])
+    if wd is None or sd is None:
+        return None
+    mon = sd - datetime.timedelta(days=sd.weekday())
+    return mon + datetime.timedelta(days=wd)
+
+
 def parse_ezedu_progress(path):
     """
-    이지에듀 진도표 엑셀에서 [과목, 단원, 차시, 학습주제, 날짜] 목록을 추출합니다.
+    이지에듀 진도표(.hwpx/.hwp/.xlsx/.csv)에서
+    [교과, 단원, 차시, 학습주제, 쪽수, 날짜, 주차] 목록을 정밀 추출합니다.
+    - 'OOO 교육과정 연간지도계획' (주 | 기간 | 요일 | 단원명 | 차시 | 학습주제 | 쪽수 | 비고)
+      병합 행(8열/6열) 구조를 완벽하게 파싱하여 모든 수업의 정확한 날짜(YYYY-MM-DD)를 계산합니다!
     """
     sheets = read_spreadsheet_sheets(path)
     items = []
+    default_year = datetime.date.today().year
 
     for sname, rows in sheets:
+        if not rows:
+            continue
+
+        # ── 패턴 A: 이지에듀 공식 'OOO 교육과정 연간지도계획' 양식 (교과 + 창체 모두 지원) ──
+        head_txt = " ".join(" ".join(r) for r in rows[:4])
         hdr_idx = -1
-        col_subj = col_unit = col_chasi = col_topic = col_date = -1
+        is_changche = False
+        for r_idx, row in enumerate(rows[:8]):
+            norm_cells = [re.sub(r"\s+", "", c) for c in row]
+            if "요일" in norm_cells and ("학습주제" in norm_cells or "학습내용" in norm_cells) and ("단원명" in norm_cells or "영역" in norm_cells):
+                hdr_idx = r_idx
+                is_changche = ("단원명" not in norm_cells and "영역" in norm_cells)
+                break
+
+        if hdr_idx >= 0:
+            # 제목 행에서 과목명 추출 (예: '국어 교육과정 연간지도계획' -> '국어')
+            subj_raw = ""
+            for r in rows[:hdr_idx]:
+                for c in r:
+                    if "교육과정" in c or "지도계획" in c or "진도표" in c:
+                        subj_raw = re.sub(r"교육과정.*|연간지도계획.*|진도표.*", "", c).strip()
+                        break
+                if subj_raw:
+                    break
+            # '창체(종합)'은 자율·동아리·진로와 중복되므로 건너뜀 (개별 창체 표가 뒤에 있음)
+            if "창체(종합)" in subj_raw or "창체종합" in re.sub(r"\s+", "", subj_raw):
+                continue
+            subj_name = _normalize_subject_key(subj_raw) or subj_raw or sname
+
+            ym = re.search(r"(20\d{2})\s*학년도", head_txt)
+            sy = int(ym.group(1)) if ym else default_year
+            sm = re.search(r"([12])\s*학기", head_txt)
+            sem = int(sm.group(1)) if sm else 1
+
+            cur_week = 0
+            cur_sd = cur_ed = None
+            cur_unit = ""
+
+            for row in rows[hdr_idx + 1:]:
+                if not any(c.strip() for c in row):
+                    continue
+                joined_r = "".join(row)
+                if "총시수" in joined_r or "합계" in joined_r:
+                    continue
+
+                # 8열(주, 기간/날짜, 요일, ...) vs 6열(요일, ...)
+                if len(row) >= 8 and (row[0].strip().isdigit() or re.search(r"\d+\s*[./]\s*\d+", row[1])):
+                    if row[0].strip().isdigit():
+                        cur_week = int(row[0].strip())
+                    sd, ed = _parse_week_range(row[1], sy)
+                    if sd and ed:
+                        cur_sd, cur_ed = sd, ed
+                    else:
+                        d_single = _try_parse_date(row[1])
+                        if d_single:
+                            cur_sd = cur_ed = datetime.date(sy + 1 if d_single.month <= 2 else sy, d_single.month, d_single.day)
+                    tail = [c.strip() for c in row[2:8]]
+                elif len(row) >= 6:
+                    tail = [c.strip() for c in row[:6]]
+                else:
+                    continue
+
+                if is_changche:
+                    # [요일, 학습주제, 활동내용, 차시, 영역, 비고]
+                    w_kr, topic_a, topic_b, chasi, unit, note = tail
+                    topic = f"{topic_a} - {topic_b}" if (topic_a and topic_b and topic_a != topic_b) else (topic_a or topic_b)
+                    pages = ""
+                else:
+                    # [요일, 단원명, 차시, 학습주제, 쪽수, 비고]
+                    w_kr, unit, chasi, topic, pages, note = tail
+
+                if unit:
+                    # '독서준비\n▼시수감축 (1/3)' -> 깔끔한 단원명
+                    cur_unit = unit.splitlines()[0].strip()
+                else:
+                    unit = cur_unit
+
+                if not topic and not chasi:
+                    continue
+
+                dt = _weekday_date_in_range(cur_sd, cur_ed, w_kr)
+                d_str = dt.isoformat() if dt else ""
+
+                # 한 셀에 여러 차시(\n 구분)가 묶여 있어도 깔끔하게 정리
+                ch_lines = [x.strip() for x in chasi.splitlines() if x.strip()]
+                tp_lines = [x.strip() for x in topic.splitlines() if x.strip()]
+                pages_clean = pages.strip() if pages.strip() not in ("-", "·") else ""
+
+                if len(ch_lines) > 1 and len(ch_lines) == len(tp_lines):
+                    for ch_i, tp_i in zip(ch_lines, tp_lines):
+                        items.append({
+                            "id": f"pr_{uuid.uuid4().hex[:8]}",
+                            "subject": subj_name,
+                            "semester": sem,
+                            "week_no": cur_week,
+                            "weekday": w_kr[:1],
+                            "unit": cur_unit,
+                            "chasi": ch_i,
+                            "topic": tp_i,
+                            "pages": pages_clean,
+                            "date": d_str,
+                            "done": False,
+                        })
+                else:
+                    ch_one = " · ".join(ch_lines) if ch_lines else ""
+                    tp_one = tp_lines[0] if tp_lines else cur_unit
+                    items.append({
+                        "id": f"pr_{uuid.uuid4().hex[:8]}",
+                        "subject": subj_name,
+                        "semester": sem,
+                        "week_no": cur_week,
+                        "weekday": w_kr[:1],
+                        "unit": cur_unit,
+                        "chasi": ch_one,
+                        "topic": tp_one,
+                        "pages": pages_clean,
+                        "date": d_str,
+                        "done": False,
+                    })
+            continue
+
+        # ── 패턴 B: 일반 엑셀/CSV 진도표 폴백 ──
+        hdr_idx = -1
+        col_subj = col_unit = col_chasi = col_topic = col_date = col_pages = -1
 
         for r_idx, row in enumerate(rows[:25]):
             joined = " ".join(row)
@@ -865,6 +1012,8 @@ def parse_ezedu_progress(path):
                         col_topic = c_idx
                     elif col_date < 0 and any(k in c for k in ("날짜", "일자", "월일", "예정일", "수업일")):
                         col_date = c_idx
+                    elif col_pages < 0 and any(k in c for k in ("쪽수", "페이지", "쪽")):
+                        col_pages = c_idx
                 if col_topic >= 0 or col_unit >= 0 or col_chasi >= 0:
                     hdr_idx = r_idx
                     break
@@ -875,7 +1024,7 @@ def parse_ezedu_progress(path):
         last_subj = sname if sname not in ("Sheet1", "CSV") else "교과"
         last_unit = ""
 
-        for row in rows[hdr_idx + 1 :]:
+        for row in rows[hdr_idx + 1:]:
             if not any(c.strip() for c in row):
                 continue
             subj = row[col_subj].strip() if (0 <= col_subj < len(row)) else ""
@@ -883,9 +1032,10 @@ def parse_ezedu_progress(path):
             chasi = row[col_chasi].strip() if (0 <= col_chasi < len(row)) else ""
             topic = row[col_topic].strip() if (0 <= col_topic < len(row)) else ""
             d_raw = row[col_date].strip() if (0 <= col_date < len(row)) else ""
+            pages = row[col_pages].strip() if (0 <= col_pages < len(row)) else ""
 
             if subj:
-                last_subj = subj
+                last_subj = _normalize_subject_key(subj) or subj
             else:
                 subj = last_subj
 
@@ -906,13 +1056,66 @@ def parse_ezedu_progress(path):
                 "unit": unit,
                 "chasi": chasi,
                 "topic": topic or unit,
+                "pages": pages,
                 "date": d_str,
                 "done": False,
             })
 
     if not items:
-        raise ValueError("엑셀에서 진도표 열(교과·단원·차시·학습주제)을 찾지 못했습니다.")
+        raise ValueError("파일에서 진도표 열(교과·단원·차시·학습주제)을 찾지 못했습니다.")
     return items
+
+
+def match_day_progress_to_periods(progress_items, day_grid, target_date=None):
+    """
+    오늘(target_date)의 교시별 시간표(day_grid: {'1': '수학', '2': '음악', ...})에
+    이지에듀 진도표의 정확한 학습주제·단원·차시·쪽수를 매칭해 반환합니다.
+    반환: { '1': progress_item_dict, '2': progress_item_dict, ... }
+    """
+    if not progress_items or not day_grid:
+        return {}
+    t_date = target_date or datetime.date.today()
+    t_iso = t_date.isoformat()
+
+    # 1) 과목별 정확 날짜 일치 목록 / 미완료 순차 목록 준비
+    by_date_subj = {}
+    by_pending_subj = {}
+    for it in progress_items:
+        sk = _normalize_subject_key(it.get("subject", ""))
+        if not sk:
+            continue
+        if it.get("date") == t_iso:
+            by_date_subj.setdefault(sk, []).append(it)
+        if not it.get("done"):
+            by_pending_subj.setdefault(sk, []).append(it)
+
+    result = {}
+    used_ids = set()
+    for p in range(1, 7):
+        p_key = str(p)
+        subj_raw = (day_grid.get(p_key) or "").strip()
+        if not subj_raw:
+            continue
+        sk = _normalize_subject_key(subj_raw)
+        if not sk:
+            continue
+
+        # 1순위: 오늘 날짜(YYYY-MM-DD)와 과목이 정확히 일치하는 진도
+        picked = None
+        for cand in by_date_subj.get(sk, []):
+            if cand.get("id") not in used_ids:
+                picked = cand
+                break
+        # 2순위: 오늘 날짜 진도가 없으면 해당 과목의 가장 앞 미완료 진도
+        if picked is None:
+            for cand in by_pending_subj.get(sk, []):
+                if cand.get("id") not in used_ids:
+                    picked = cand
+                    break
+        if picked is not None:
+            used_ids.add(picked.get("id"))
+            result[p_key] = picked
+    return result
 
 
 def parse_ezedu_hours(path):

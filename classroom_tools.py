@@ -1184,7 +1184,7 @@ class TimetableDdayForm(WF.Form):
         self.TopMost = True
         self.BackColor = c_hex("#FFFFFF")
         self.DoubleBuffered = True
-        self.Size = SD.Size(630, 620)
+        self.Size = SD.Size(630, 760)
 
         wa = WF.Screen.PrimaryScreen.WorkingArea
         self.Location = SD.Point(wa.Right - self.Width - 90, wa.Top + 80)
@@ -1499,6 +1499,41 @@ class TimetableDdayForm(WF.Form):
                 self.grid_panel.Controls.Add(btn)
                 self._cell_buttons[(d, p)] = btn
 
+        # ── 오늘의 진도 카드 패널 (이지에듀 진도표 자동 연동) ──
+        self.today_prog_box = WF.Panel()
+        self.today_prog_box.Location = SD.Point(0, 446)
+        self.today_prog_box.Size = SD.Size(602, 138)
+        self.today_prog_box.BackColor = c_hex("#F8FAFC")
+        self.pnl_tt.Controls.Add(self.today_prog_box)
+
+        tp_hdr = WF.Panel()
+        tp_hdr.Location = SD.Point(0, 0)
+        tp_hdr.Size = SD.Size(602, 28)
+        tp_hdr.BackColor = c_hex("#EEF2FF")
+        self.today_prog_box.Controls.Add(tp_hdr)
+
+        self.lbl_tp_title = WF.Label()
+        self.lbl_tp_title.Text = "📘 오늘의 진도 (이지에듀 진도표 연동)"
+        self.lbl_tp_title.Font = SD.Font("Malgun Gothic", 8.6, SD.FontStyle.Bold)
+        self.lbl_tp_title.ForeColor = c_hex("#3730A3")
+        self.lbl_tp_title.AutoSize = True
+        self.lbl_tp_title.Location = SD.Point(8, 6)
+        tp_hdr.Controls.Add(self.lbl_tp_title)
+
+        self.btn_tp_imp = make_flat_button("📥 진도표(.hwpx/.hwp)", "#4F46E5", "#FFFFFF", (128, 22), 7.8, True)
+        self.btn_tp_imp.Location = SD.Point(470, 3)
+        self.btn_tp_imp.Click += self._on_import_ezedu_progress
+        tp_hdr.Controls.Add(self.btn_tp_imp)
+
+        self.tp_scroll = WF.FlowLayoutPanel()
+        self.tp_scroll.Location = SD.Point(0, 28)
+        self.tp_scroll.Size = SD.Size(602, 110)
+        self.tp_scroll.AutoScroll = True
+        self.tp_scroll.FlowDirection = WF.FlowDirection.TopDown
+        self.tp_scroll.WrapContents = False
+        self.tp_scroll.BackColor = c_hex("#F8FAFC")
+        self.today_prog_box.Controls.Add(self.tp_scroll)
+
     def _build_dday_tab(self):
         bar = WF.Panel()
         bar.Location = SD.Point(0, 0)
@@ -1641,15 +1676,50 @@ class TimetableDdayForm(WF.Form):
             fp = _pick_valid(e.Data)
             if fp:
                 self._switch_tab("timetable")
-                self._import_ezedu_timetable_file(fp)
+                self._import_ezedu_auto_file(fp)
 
-        for ctrl in (self, self.pnl_tt, self.grid_panel, self.annual_bar, self.lbl_wk_info):
+        for ctrl in (self, self.pnl_tt, self.grid_panel, self.annual_bar, self.lbl_wk_info, self.today_prog_box, self.tp_scroll):
             try:
                 ctrl.AllowDrop = True
                 ctrl.DragEnter += on_enter
                 ctrl.DragDrop += on_drop
             except Exception:
                 pass
+
+    def _import_ezedu_auto_file(self, path):
+        """드래그앤드롭된 파일이 연간시간표인지 진도표인지 자동 판별하여 알맞게 불러옵니다."""
+        if not ezedu_sync:
+            return
+        # 1) 연간시간표 우선 검사
+        try:
+            annual = ezedu_sync.parse_ezedu_annual_timetable(path)
+            if annual and annual.get("weeks"):
+                self._import_ezedu_timetable_file(path)
+                return
+        except Exception:
+            pass
+        # 2) 진도표 자동 감지
+        try:
+            items = ezedu_sync.parse_ezedu_progress(path)
+            if items:
+                ez = self.manager.data.setdefault("ezedu", {"ics_url": "", "progress": [], "hours": []})
+                ez["progress"] = items
+                self.manager.save()
+                self.refresh_all()
+                subjs = sorted({x.get("subject", "") for x in items if x.get("subject")})
+                WF.MessageBox.Show(
+                    f"이지에듀 진도표 불러오기 완료!\n\n"
+                    f"· 총 {len(items)}차시 ({len(subjs)}개 교과: {', '.join(subjs[:8])})\n"
+                    f"· 시간표 하단 [오늘의 진도]와 [교실 TV 시간표]에 오늘 날짜 진도가 자동 표시됩니다!",
+                    "이지에듀 진도표 자동 연동",
+                    WF.MessageBoxButtons.OK,
+                    WF.MessageBoxIcon.Information,
+                )
+                return
+        except Exception:
+            pass
+        # 3) 일반 주간 시간표 폴백
+        self._import_ezedu_timetable_file(path)
 
     def _apply_annual_week(self, idx, auto_flag=None, save=True):
         tt = self.manager.data["timetable"]
@@ -2418,11 +2488,112 @@ class TimetableDdayForm(WF.Form):
 
     def refresh_all(self):
         self._refresh_grid()
+        self._refresh_today_progress()
         self._refresh_dday_list()
         self._refresh_ezedu_list()
         self.refresh_banner_and_highlights()
         self.update_tv_button_state()
         self.manager.refresh_tv_if_open()
+
+    def _refresh_today_progress(self):
+        """오늘 교시별 시간표에 이지에듀 진도표의 정확한 단원·차시·학습주제·쪽수를 매칭해 표시합니다."""
+        if not hasattr(self, "tp_scroll") or self.tp_scroll is None or self.tp_scroll.IsDisposed:
+            return
+        now = datetime.datetime.now()
+        wd = now.weekday()
+        day_key = str(wd) if wd <= 4 else "0"
+        wd_kr = WEEKDAY_NAMES[int(day_key)]
+        t_date = now.date() if wd <= 4 else (now.date() + datetime.timedelta(days=(7 - wd)))
+        self.lbl_tp_title.Text = f"📘 {'오늘' if wd <= 4 else '다음 월요일'}의 진도 ({t_date.month}월 {t_date.day}일 {wd_kr})"
+
+        tt = self.manager.data.get("timetable") or {}
+        day_map = (tt.get("grid") or {}).get(day_key, {})
+        prog = (self.manager.data.get("ezedu") or {}).get("progress") or []
+
+        self.tp_scroll.SuspendLayout()
+        self.tp_scroll.Controls.Clear()
+
+        if not prog:
+            lb = WF.Label()
+            lb.Text = "💡 이지에듀 진도표(.hwpx/.hwp/.xlsx)를 이 창에 끌어다 놓거나 우측 [📥 진도표] 버튼을 누르면\n오늘 1~6교시마다 배울 단원 · 차시 · 학습주제 · 쪽수가 자동으로 표시됩니다!"
+            lb.Font = SD.Font("Malgun Gothic", 8.4)
+            lb.ForeColor = c_hex("#64748B")
+            lb.TextAlign = SD.ContentAlignment.MiddleCenter
+            lb.Size = SD.Size(584, 92)
+            self.tp_scroll.Controls.Add(lb)
+            self.tp_scroll.ResumeLayout()
+            return
+
+        matched = ezedu_sync.match_day_progress_to_periods(prog, day_map, target_date=t_date) if ezedu_sync else {}
+        shown_any = False
+        for p in range(1, 7):
+            p_key = str(p)
+            subj = (day_map.get(p_key) or "").strip()
+            if not subj:
+                continue
+            shown_any = True
+            it = matched.get(p_key)
+
+            row_p = WF.Panel()
+            row_p.Size = SD.Size(580, 26)
+            row_p.BackColor = c_hex("#F0FDF4" if (it and it.get("done")) else "#FFFFFF")
+            row_p.Margin = WF.Padding(3, 2, 3, 1)
+
+            chk = WF.CheckBox()
+            chk.Checked = bool(it and it.get("done"))
+            chk.Enabled = bool(it)
+            chk.Location = SD.Point(6, 3)
+            chk.Size = SD.Size(18, 20)
+            if it:
+                def _mk_tog(item):
+                    def _fn(snd, ev):
+                        item["done"] = bool(snd.Checked)
+                        self.manager.save()
+                        self._refresh_today_progress()
+                        self._refresh_ezedu_list()
+                        self.manager.refresh_tv_if_open()
+                    return _fn
+                chk.CheckedChanged += _mk_tog(it)
+            row_p.Controls.Add(chk)
+
+            b_p = WF.Label()
+            b_p.Text = f"{p}교시 {subj}"
+            b_p.Font = SD.Font("Malgun Gothic", 8.0, SD.FontStyle.Bold)
+            b_p.ForeColor = c_hex("#FFFFFF")
+            b_p.BackColor = c_hex("#10B981" if (it and it.get("done")) else "#4F46E5")
+            b_p.TextAlign = SD.ContentAlignment.MiddleCenter
+            b_p.Location = SD.Point(26, 3)
+            b_p.Size = SD.Size(76, 20)
+            row_p.Controls.Add(b_p)
+
+            lbl_d = WF.Label()
+            if it:
+                ch_s = f"({it['chasi']}) " if it.get("chasi") else ""
+                pg_s = f"  [{it['pages']}쪽]" if it.get("pages") else ""
+                un_s = f"{it['unit']} · " if (it.get("unit") and it["unit"] not in (it.get("topic") or "")) else ""
+                lbl_d.Text = f"{ch_s}{un_s}{it.get('topic', '')}{pg_s}"
+                lbl_d.ForeColor = c_hex("#94A3B8" if it.get("done") else "#1E293B")
+            else:
+                lbl_d.Text = "진도표에 해당 날짜/교과 항목 없음"
+                lbl_d.ForeColor = c_hex("#94A3B8")
+            lbl_d.Font = SD.Font("Malgun Gothic", 8.3)
+            lbl_d.AutoEllipsis = True
+            lbl_d.Location = SD.Point(108, 4)
+            lbl_d.Size = SD.Size(468, 19)
+            row_p.Controls.Add(lbl_d)
+
+            self.tp_scroll.Controls.Add(row_p)
+
+        if not shown_any:
+            lb = WF.Label()
+            lb.Text = "오늘 등록된 수업 시간표가 없습니다."
+            lb.Font = SD.Font("Malgun Gothic", 8.5)
+            lb.ForeColor = c_hex("#64748B")
+            lb.TextAlign = SD.ContentAlignment.MiddleCenter
+            lb.Size = SD.Size(584, 80)
+            self.tp_scroll.Controls.Add(lb)
+
+        self.tp_scroll.ResumeLayout()
 
     def _refresh_grid(self):
         tt = self.manager.data["timetable"]
@@ -2785,9 +2956,13 @@ class TvTimetableForm(WF.Form):
         grid = tt.get("grid", {})
 
         if not self._weekly_mode:
-            # ── 오늘 1~6교시 큰 카드 리스트 ──
+            # ── 오늘 1~6교시 큰 카드 리스트 (날짜·교시별 정확한 이지에듀 진도 연동!) ──
             day_key = str(wd) if wd <= 4 else "0"
             day_map = grid.get(day_key, {})
+            t_date = now.date() if wd <= 4 else (now.date() + datetime.timedelta(days=(7 - wd)))
+            prog_all = (self.manager.data.get("ezedu") or {}).get("progress") or []
+            matched_day = ezedu_sync.match_day_progress_to_periods(prog_all, day_map, target_date=t_date) if (ezedu_sync and prog_all) else {}
+
             row_h = 60
             gap = 6
             for idx, pt in enumerate(times[:6]):
@@ -2809,7 +2984,13 @@ class TvTimetableForm(WF.Form):
                 p_lbl.Size = SD.Size(96, row_h - 8)
                 card.Controls.Add(p_lbl)
 
-                prog_hint = self.manager.get_next_progress_for_subject(subj) if subj else ""
+                m_it = matched_day.get(str(p))
+                if m_it:
+                    ch_s = f"[{m_it['chasi']}] " if m_it.get("chasi") else ""
+                    pg_s = f" ({m_it['pages']}쪽)" if m_it.get("pages") else ""
+                    prog_hint = f"{ch_s}{m_it.get('topic', '')}{pg_s}"
+                else:
+                    prog_hint = self.manager.get_next_progress_for_subject(subj) if subj else ""
                 s_lbl = WF.Label()
                 s_lbl.Text = subj if subj else "—"
                 s_lbl.Font = SD.Font("Malgun Gothic", 14.0 if prog_hint else 15.0, SD.FontStyle.Bold)
